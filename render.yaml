@@ -1,0 +1,23 @@
+# Despliegue en Render: New + > Blueprint > elegir este repo. Después completar las variables marcadas "sync: false".
+services:
+  - type: web
+    name: pami-facturas
+    runtime: docker
+    rootDir: facturas-api
+    plan: starter        # Chromium necesita >512 MB de RAM; el plan gratuito suele quedarse corto
+    healthCheckPath: /docs
+    envVars:
+      - key: SUPABASE_URL
+        value: https://roexnasadpjwworicqmo.supabase.co
+      - key: SUPABASE_SERVICE_KEY   # Supabase > Project Settings > API > service_role (secreta)
+        sync: false
+      - key: ALLOWED_ORIGIN         # dónde publicás la app, sin ruta. Ej: https://gonzito10.github.io
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER              # el mail desde el que se envían las facturas
+        sync: false
+      - key: SMTP_PASS              # contraseña de aplicación de Gmail
+        sync: false
