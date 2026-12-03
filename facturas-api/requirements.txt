@@ -1,5 +1,2 @@
-fastapi
-uvicorn
 requests
-playwright
-pydantic
+playwright==1.49.0

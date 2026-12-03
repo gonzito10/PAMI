@@ -134,6 +134,27 @@
   .table-wrap { max-height: calc(100vh - 210px); overflow: auto; }
   thead th { position: sticky; top: 0; z-index: 2; }
   tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  /* tema claro */
+  [data-theme="light"] { --bg:#f3f5fa; --surface:#ffffff; --surface2:#eef1f8; --border:#d7dcea; --border-hover:#a9b6d8;
+    --text:#1b2236; --text-muted:#6a7798; --text-dim:#475473; --accent2:#00957d; }
+  [data-theme="light"] .row-menu { box-shadow: 0 12px 32px rgba(30,40,80,.18); }
+  /* filtros rápidos */
+  .chips { display:flex; gap:8px; flex-wrap:wrap; padding: 14px 32px 0; }
+  .chip { background: var(--surface2); border:1px solid var(--border); color: var(--text-dim); padding: 5px 12px; border-radius: 999px;
+    font-size: 12px; cursor:pointer; font-family: var(--sans); transition: all .15s; }
+  .chip:hover { border-color: var(--accent); color: var(--text); }
+  .chip.active { background: rgba(79,142,247,.15); border-color: var(--accent); color: var(--accent); font-weight:600; }
+  .chip .n { font-family: var(--mono); font-size: 11px; opacity:.8; margin-left:4px; }
+  /* selección múltiple */
+  .chk-col { width: 34px; text-align:center; }
+  input.chk { width: 16px; height: 16px; accent-color: var(--accent2); cursor: pointer; }
+  .bulk-bar { display:none; position: fixed; left: 50%; bottom: 52px; transform: translateX(-50%); z-index: 150; align-items:center; gap:14px;
+    background: var(--surface); border: 1px solid var(--accent2); border-radius: 999px; padding: 10px 14px 10px 20px; box-shadow: 0 10px 30px rgba(0,0,0,.45); font-size: 13.5px; }
+  .bulk-bar.show { display:flex; }
+  .bulk-list { max-height: 260px; overflow:auto; display:grid; gap:6px; margin-bottom: 18px; }
+  .bulk-item { display:flex; justify-content:space-between; gap:12px; background: var(--bg); border:1px solid var(--border); border-radius:8px; padding:9px 12px; font-size:13px; }
+  .bulk-item .st { font-family: var(--mono); font-size: 12px; color: var(--text-muted); text-align:right; }
+  .bulk-item .st.ok { color: var(--green); } .bulk-item .st.err { color: var(--danger); }
   /* modal de factura */
   .fac-resumen { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 20px; display: grid; gap: 8px; }
   .fac-resumen div { display: flex; justify-content: space-between; gap: 16px; font-size: 13.5px; }
@@ -141,7 +162,14 @@
   .fac-progreso { display: flex; align-items: center; gap: 14px; padding: 18px 4px; color: var(--text-dim); font-size: 14px; line-height: 1.5; }
   .spinner { width: 22px; height: 22px; border: 3px solid var(--border); border-top-color: var(--accent2); border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  @media (max-width: 700px) { .table-wrap { padding: 12px; } .modal { padding: 22px; } }
+  @media (max-width: 700px) {
+    .table-wrap { padding: 12px; } .modal { padding: 22px; } .chips { padding: 12px 12px 0; } .icon-btn.pill { padding: 5px 7px; font-size: 11px; } .td-name { min-width: 0; }
+    table { min-width: 0; }
+    thead th:nth-child(2), tbody td:nth-child(2), thead th:nth-child(4), tbody td:nth-child(4), thead th:nth-child(5), tbody td:nth-child(5),
+    thead th:nth-child(6), tbody td:nth-child(6) { display: none; }
+    .actions-cell { width: auto; } tbody td { max-width: none; padding: 10px 8px; }
+    .bulk-bar { width: calc(100% - 24px); border-radius: 14px; flex-wrap: wrap; justify-content: center; }
+  }
   .empty-row td { text-align: center; padding: 48px; color: var(--text-muted); font-size: 14px; }
 
   .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.7); backdrop-filter: blur(4px); z-index: 200; align-items: center; justify-content: center; }
@@ -211,12 +239,15 @@
   <button class="btn btn-ghost" onclick="exportCSV()">⬇ Exportar CSV</button>
   <button class="btn btn-ghost" onclick="toggleAllPass()">👁 Ver/Ocultar claves</button>
   <button class="btn btn-ghost" id="btn-mail-config" onclick="openMailConfig()">✉ Configurar mail</button>
+  <button class="btn btn-ghost" id="btn-theme" onclick="toggleTheme()" title="Cambiar tema claro/oscuro">🌙</button>
 </div>
+<div class="chips" id="chips"></div>
 
 <div class="table-wrap">
   <table id="mainTable">
     <thead>
       <tr>
+        <th class="chk-col" style="cursor:default"><input type="checkbox" class="chk" id="chkAll" title="Seleccionar todos los visibles" onchange="selTodos(this.checked)"></th>
         <th class="row-num" onclick="sortBy('idx')">#</th>
         <th onclick="sortBy('nombre')">Apellido y Nombre</th>
         <th onclick="sortBy('usuario')">Usuario PAMI</th>
@@ -232,6 +263,13 @@
 <div class="statusbar">
   <span id="statusLeft">Cargando...</span>
   <span>Datos en Supabase · <span id="lastSaved">—</span></span>
+</div>
+
+<!-- BARRA MASIVA -->
+<div class="bulk-bar" id="bulkBar">
+  <span><b id="bulkN">0</b> seleccionados</span>
+  <button class="btn btn-success" onclick="abrirMasivo()">🧾 Enviar facturas</button>
+  <button class="btn btn-ghost" onclick="selTodos(false)">Limpiar</button>
 </div>
 
 <!-- FACTURA MODAL -->
@@ -382,7 +420,19 @@ async function loadData() {
   const { data: rows, error } = await db.from('medicos').select('*').order('nombre');
   if (error) throw error;
   data = rows || [];
+  await cargarCola();
   render();
+}
+
+// Último pedido de factura por médico (tabla facturas_cola). Si la tabla no existe todavía, se ignora.
+let colaPorMedico = {};
+async function cargarCola() {
+  try {
+    const { data: c, error } = await db.from('facturas_cola').select('medico_id,estado,detalle,creado').order('creado', { ascending: false }).limit(300);
+    if (error) throw error;
+    colaPorMedico = {};
+    (c || []).forEach(x => { if (!colaPorMedico[x.medico_id]) colaPorMedico[x.medico_id] = x; });
+  } catch(e) { colaPorMedico = {}; }
 }
 
 // ─── RENDER ──────────────────────────────────────────────────────────────────
@@ -390,6 +440,7 @@ function render(query) {
   const q = (query !== undefined ? query : document.getElementById('searchInput').value).toLowerCase().trim();
 
   filtered = data.filter(r => {
+    if (!filtroOk(r)) return false;
     if (!q) return true;
     return ['nombre','usuario','mail','comp'].some(k => String(r[k]||'').toLowerCase().includes(q));
   });
@@ -404,11 +455,12 @@ function render(query) {
   tbody.innerHTML = '';
 
   if (filtered.length === 0) {
-    tbody.innerHTML = '<tr class="empty-row"><td colspan="6">Sin resultados para la búsqueda.</td></tr>';
+    tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Sin resultados para la búsqueda.</td></tr>';
   } else {
     filtered.forEach((r, vi) => {
       const tr = document.createElement('tr');
       tr.innerHTML = `
+        <td class="chk-col"><input type="checkbox" class="chk" ${seleccion.has(String(r.id))?'checked':''} onchange="selUno('${r.id}', this.checked)"></td>
         <td class="row-num">${vi+1}</td>
         <td class="td-name"><span class="nombre-link" title="Ver todos los datos" onclick="abrirDetalleMedico('${r.id}')">${hl(r.nombre||'', q)}</span>${estadoFactura(r)}</td>
         <td class="td-mono">
@@ -442,6 +494,7 @@ function render(query) {
     });
   }
 
+  renderChips(); actualizarBulk();
   document.getElementById('totalCount').textContent = data.length;
   document.getElementById('statusLeft').textContent =
     q ? `${filtered.length} de ${data.length} registros · buscando "${q}"` : `${data.length} registros`;
@@ -533,10 +586,72 @@ function loginEfectores(id) {
 }
 
 // ─── EDIT / ADD ──────────────────────────────────────────────────────────────
+// ─── TEMA ────────────────────────────────────────────────────────────────
+function aplicarTema(t) {
+  document.documentElement.setAttribute('data-theme', t);
+  const b = document.getElementById('btn-theme'); if (b) b.textContent = t === 'light' ? '🌙' : '☀️';
+}
+function toggleTheme() {
+  const t = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+  try { localStorage.setItem('pami_tema', t); } catch(e) {}
+  aplicarTema(t);
+}
+try { aplicarTema(localStorage.getItem('pami_tema') || 'dark'); } catch(e) { aplicarTema('dark'); }
+
+// ─── FILTROS RÁPIDOS ──────────────────────────────────────────────────────
+let filtroActivo = 'todos';
+const FILTROS = {
+  todos:      { label: 'Todos',                     fn: r => true },
+  sincuit:    { label: 'Sin CUIT',                  fn: r => !(r.cuit||'').trim() },
+  incompleto: { label: 'Datos incompletos',         fn: r => !!facturaFaltante(r) },
+  sinfactura: { label: 'Sin factura este mes',      fn: r => { if (!r.factura_enviada_at) return true; const d = new Date(r.factura_enviada_at), h = new Date(); return d.getMonth() !== h.getMonth() || d.getFullYear() !== h.getFullYear(); } },
+};
+function filtroOk(r) { return FILTROS[filtroActivo].fn(r); }
+function setFiltro(k) { filtroActivo = k; render(); }
+function renderChips() {
+  document.getElementById('chips').innerHTML = Object.entries(FILTROS).map(([k, f]) =>
+    `<button class="chip ${k===filtroActivo?'active':''}" onclick="setFiltro('${k}')">${f.label}<span class="n">${data.filter(f.fn).length}</span></button>`).join('');
+}
+
+// ─── SELECCIÓN MÚLTIPLE + ENVÍO MASIVO ────────────────────────────────────
+const seleccion = new Set();
+function selUno(id, on) { on ? seleccion.add(String(id)) : seleccion.delete(String(id)); actualizarBulk(); }
+function selTodos(on) { filtered.forEach(r => on ? seleccion.add(String(r.id)) : seleccion.delete(String(r.id))); render(); }
+function actualizarBulk() {
+  document.getElementById('bulkN').textContent = seleccion.size;
+  document.getElementById('bulkBar').classList.toggle('show', seleccion.size > 0);
+  const all = document.getElementById('chkAll');
+  if (all) all.checked = filtered.length > 0 && filtered.every(r => seleccion.has(String(r.id)));
+}
+function abrirMasivo() {
+  const sel = data.filter(r => seleccion.has(String(r.id)));
+  const ok = sel.filter(r => !facturaFaltante(r)), mal = sel.filter(r => facturaFaltante(r));
+  document.getElementById('facturaBody').innerHTML = `
+    <div class="confirm-text">Se ponen en cola y se envían de a uno, cada factura a su propio médico (unos 2–3 min por médico, más la espera inicial). Podés cerrar la página.</div>
+    <div class="bulk-list">
+      ${ok.map(r => `<div class="bulk-item"><span>${escHtml(r.nombre||'')}</span><span class="st">${escHtml((r.mail||'').trim())}</span></div>`).join('')}
+      ${mal.map(r => `<div class="bulk-item"><span>${escHtml(r.nombre||'')}</span><span class="st err">omitido · falta ${escHtml(facturaFaltante(r))}</span></div>`).join('')}
+    </div>
+    <div class="modal-footer" style="margin-top:0" id="bulkFooter">
+      <button class="btn btn-ghost" onclick="cerrarFactura()">Cancelar</button>
+      <button class="btn btn-success" ${ok.length?'':'disabled'} onclick='correrMasivo(${JSON.stringify(ok.map(r=>r.id))})'>🧾 Poner ${ok.length} en cola</button>
+    </div>`;
+  openModal('facturaModal');
+}
+async function correrMasivo(ids) {
+  const foot = document.getElementById('bulkFooter');
+  try {
+    await encolarFacturas(ids); seleccion.clear(); render();
+    foot.innerHTML = `<span style="color:var(--green);font-size:13px;margin-right:auto">✔ ${ids.length} pedidos en cola</span><button class="btn btn-ghost" onclick="cerrarFactura()">Cerrar</button>`;
+  } catch(e) {
+    foot.innerHTML = `<span style="color:var(--danger);font-size:13px;margin-right:auto">${escHtml(e.message)}</span><button class="btn btn-ghost" onclick="cerrarFactura()">Cerrar</button>`;
+  }
+}
+
 // ─── ÚLTIMA FACTURA ARCA → MAIL ──────────────────────────────────────────
-// El servidor (FACTURA_API_URL) entra a ARCA con el CUIT y la clave del médico (las lee de
-// Supabase por id; la clave no viaja desde el navegador), baja la última factura emitida y
-// la envía al mail del médico.
+// El botón deja un pedido en la tabla facturas_cola. Un proceso de GitHub Actions (cada 5 min) lee
+// el CUIT y la clave del médico desde Supabase, baja su última factura de ARCA y se la envía por mail.
+// La clave nunca viaja por el navegador.
 function facturaFaltante(r) {
   const f = [];
   if (!(r.cuit||'').trim()) f.push('CUIT');
@@ -545,9 +660,14 @@ function facturaFaltante(r) {
   return f.join(', ');
 }
 function estadoFactura(r) {
-  if (!r.factura_enviada_at) return '';
-  const d = new Date(r.factura_enviada_at);
-  return `<span class="fac-estado ok">✔ Factura enviada ${d.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'})}</span>`;
+  const c = colaPorMedico[String(r.id)];
+  if (c && (c.estado === 'pendiente' || c.estado === 'procesando'))
+    return '<span class="fac-estado">⏳ Factura en cola…</span>';
+  const env = r.factura_enviada_at ? new Date(r.factura_enviada_at) : null;
+  if (c && c.estado === 'error' && (!env || new Date(c.creado) > env))
+    return `<span class="fac-estado" style="color:var(--danger)" title="${escHtml(c.detalle||'')}">✖ Falló el último envío</span>`;
+  if (env) return `<span class="fac-estado ok">✔ Factura enviada ${env.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'})}</span>`;
+  return '';
 }
 
 // menú "⋯"
@@ -573,12 +693,19 @@ window.addEventListener('scroll', cerrarMenu, true);
 let facturaBusy = false;
 function cerrarFactura() { if (!facturaBusy) closeModal('facturaModal'); }
 
+async function encolarFacturas(ids) {
+  const filas = ids.map(id => ({ medico_id: String(id), estado: 'pendiente' }));
+  const { error } = await db.from('facturas_cola').insert(filas);
+  if (error) {
+    if (/facturas_cola|relation|schema cache/i.test(error.message)) throw new Error('Falta crear la tabla facturas_cola en Supabase (ver facturas-api/setup.sql)');
+    throw error;
+  }
+  await cargarCola(); render();
+}
+
 function enviarUltimaFactura(id) {
   const r = data.find(x => String(x.id) === String(id));
   if (!r) return;
-  if (typeof FACTURA_API_URL === 'undefined' || !FACTURA_API_URL) {
-    showToast('warn','⚠️','Falta configurar FACTURA_API_URL en supabase-config.js'); return;
-  }
   const falta = facturaFaltante(r);
   if (falta) { showToast('warn','⚠️','Falta cargar: ' + falta + ' (menú ⋯ → Editar)'); return; }
   document.getElementById('facturaBody').innerHTML = `
@@ -587,7 +714,7 @@ function enviarUltimaFactura(id) {
       <div><span>CUIT</span><span style="font-family:var(--mono)">${escHtml(r.cuit)}</span></div>
       <div><span>Se envía a</span><span>${escHtml((r.mail||'').trim())}</span></div>
     </div>
-    <div class="confirm-text">Se descargará de ARCA la última factura emitida por este médico y se enviará por mail.</div>
+    <div class="confirm-text">Se pone en cola. En unos minutos (hasta ~10) se descarga de ARCA la última factura emitida y se envía por mail. Podés cerrar la página.</div>
     <div class="modal-footer" style="margin-top:0">
       <button class="btn btn-ghost" onclick="cerrarFactura()">Cancelar</button>
       <button class="btn btn-success" onclick="confirmarFactura('${r.id}')">🧾 Enviar</button>
@@ -596,30 +723,10 @@ function enviarUltimaFactura(id) {
 }
 
 async function confirmarFactura(id) {
-  const r = data.find(x => String(x.id) === String(id));
   const body = document.getElementById('facturaBody');
-  const paso = (t) => body.innerHTML = `<div class="fac-progreso"><div class="spinner"></div><div>${t}<br><small style="color:var(--text-muted)">Puede tardar 1 a 3 minutos. No cierres la página.</small></div></div>`;
-  const fin = (ok, msg) => { facturaBusy = false; body.innerHTML = `<div class="fac-progreso"><div style="font-size:26px">${ok?'✅':'❌'}</div><div>${escHtml(msg)}</div></div><div class="modal-footer" style="margin-top:8px"><button class="btn btn-ghost" onclick="cerrarFactura()">Cerrar</button></div>`; };
-  facturaBusy = true; paso('Conectando con el servidor…');
-  try {
-    const res = await fetch(FACTURA_API_URL + '/api/ultima-factura', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medico_id: r.id })
-    });
-    const j = await res.json();
-    if (!res.ok) throw new Error(j.detail || 'Error');
-    paso('Entrando a ARCA, descargando y enviando la factura…');
-    for (let i = 0; i < 75; i++) {                       // hasta ~5 min
-      await new Promise(ok => setTimeout(ok, 4000));
-      const s = await (await fetch(FACTURA_API_URL + '/api/ultima-factura/' + j.job_id)).json();
-      if (s.estado === 'ok') {
-        db.from('medicos').update({ factura_enviada_at: new Date().toISOString() }).eq('id', r.id)
-          .then(() => loadData()).catch(() => {});       // si la columna no existe, se ignora
-        return fin(true, s.detalle);
-      }
-      if (s.estado === 'error') return fin(false, s.detalle);
-    }
-    fin(false, 'Tardó demasiado. Revisá si llegó el mail antes de reintentar.');
-  } catch(e) { fin(false, 'No se pudo enviar: ' + e.message); }
+  const fin = (ok, msg) => { body.innerHTML = `<div class="fac-progreso"><div style="font-size:26px">${ok?'✅':'❌'}</div><div>${escHtml(msg)}</div></div><div class="modal-footer" style="margin-top:8px"><button class="btn btn-ghost" onclick="cerrarFactura()">Cerrar</button></div>`; };
+  try { await encolarFacturas([id]); fin(true, 'Pedido en cola. Verás "✔ Factura enviada" bajo el nombre cuando termine.'); }
+  catch(e) { fin(false, e.message); }
 }
 
 function openEdit(id) {
