@@ -1,19 +1,22 @@
-# facturas-api
+# Envío de facturas ARCA por mail (GitHub Actions + Supabase)
 
-Servidor que baja la última factura emitida de un médico desde ARCA y se la manda por mail.
+No hay servidor. El botón 🧾 de la app inserta un pedido en la tabla `facturas_cola` de Supabase.
+Cada 5 minutos un workflow de GitHub (`.github/workflows/facturas.yml`) busca pedidos pendientes, entra a
+ARCA con el CUIT y la clave del médico, baja su última factura emitida y se la envía por mail.
+Si no hay pedidos, termina en segundos y no instala nada.
 
-## 1. Base de datos (una vez, en el SQL editor de Supabase)
-    alter table medicos add column if not exists cuit text;
+## Puesta en marcha (una sola vez)
+1. **Supabase → SQL Editor:** pegar y ejecutar `facturas-api/setup.sql`.
+2. **GitHub → Settings → Secrets and variables → Actions → New repository secret**, crear:
+   - `SUPABASE_URL` → `https://roexnasadpjwworicqmo.supabase.co`
+   - `SUPABASE_SERVICE_KEY` → Supabase > Project Settings > API > `service_role` (secreta, nunca en el HTML)
+   - `SMTP_USER` → el Gmail desde el que se envía
+   - `SMTP_PASS` → contraseña de aplicación de Gmail (Cuenta Google > Seguridad > Contraseñas de aplicaciones)
+3. **GitHub → Actions:** habilitar los workflows si lo pide. Para probar sin esperar: *Enviar facturas ARCA → Run workflow*.
+4. En la app: cargar el CUIT del médico (menú ⋯ → Editar) y tocar 🧾 Factura.
 
-## 2. Servidor (necesita Python + Chromium, no sirve hosting estático)
-    pip install -r requirements.txt && playwright install chromium
-    export SUPABASE_URL=https://roexnasadpjwworicqmo.supabase.co
-    export SUPABASE_SERVICE_KEY=...   # Project Settings > API > service_role (NUNCA en el HTML)
-    export ALLOWED_ORIGIN=https://TU-USUARIO.github.io   # el origen donde publicás la app
-    export SMTP_HOST=smtp.gmail.com SMTP_PORT=587 SMTP_USER=... SMTP_PASS=...  # contraseña de aplicación
-    uvicorn server:app --host 0.0.0.0 --port 8000
-Debe estar detrás de HTTPS (Render, Railway, Fly.io o un VPS con Caddy/nginx).
-
-## 3. App
-Poné la URL del servidor en `FACTURA_API_URL` (supabase-config.js), cargá el CUIT de cada médico
-(✏️ Editar) y usá el botón 🧾 Factura.
+## Notas
+- Demora típica: 5 a 10 minutos desde que se toca el botón.
+- GitHub desactiva los workflows programados si el repo está 60 días sin actividad: hay que reactivarlos en Actions.
+- Los logs del workflow son públicos si el repo es público: el script no imprime claves, CUITs ni mails.
+- Un médico no puede recibir dos facturas en menos de 10 minutos (anti-abuso).

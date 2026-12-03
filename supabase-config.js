@@ -8,9 +8,6 @@ const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFz
 // Cambiala por algo que vos elijas
 const APP_PASSWORD = 'pami2024';
 
-// URL del servidor que descarga la última factura de ARCA y la envía por mail (ver /facturas-api)
-const FACTURA_API_URL = '';   // ej: 'https://facturas.tudominio.com'
-
 // ─── CLIENTE ─────────────────────────────────────────────────────────────────
 const { createClient } = supabase;
 const db = createClient(SUPABASE_URL, SUPABASE_ANON);
