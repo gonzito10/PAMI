@@ -111,6 +111,8 @@
   .icon-btn.del:hover { color: var(--danger); border-color: var(--danger); }
   .icon-btn.efect:hover { color: var(--accent2); border-color: var(--accent2); }
   .icon-btn.padron:hover { color: var(--green); border-color: var(--green); }
+  .icon-btn.factura:hover { color: var(--accent2); border-color: var(--accent2); }
+  .icon-btn.factura:disabled { opacity:.6; cursor:wait; }
   .empty-row td { text-align: center; padding: 48px; color: var(--text-muted); font-size: 14px; }
 
   .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.7); backdrop-filter: blur(4px); z-index: 200; align-items: center; justify-content: center; }
@@ -224,6 +226,10 @@
       <div class="form-group">
         <label>Clave AFIP</label>
         <input id="f_afip" type="text" class="mono-input" placeholder="Clave AFIP">
+      </div>
+      <div class="form-group">
+        <label>CUIT (para facturas ARCA)</label>
+        <input id="f_cuit" type="text" class="mono-input" inputmode="numeric" placeholder="20123456789">
       </div>
       <div class="form-group">
         <label>Comp.</label>
@@ -392,6 +398,7 @@ function render(query) {
         <td class="actions-cell">
           <button class="icon-btn efect" title="Ingresar a Efectores PAMI" onclick="loginEfectores('${r.id}')">🔐 Efect.</button>
           <button class="icon-btn padron" title="Ver Padrón" onclick="abrirPadron('${r.id}')">📋 Padrón</button>
+          <button class="icon-btn factura" title="Descargar última factura de ARCA y enviarla por mail al médico" onclick="enviarUltimaFactura('${r.id}', this)">🧾 Factura</button>
           <button class="icon-btn edit" title="Editar" onclick="openEdit('${r.id}')">✏️</button>
           <button class="icon-btn del"  title="Eliminar" onclick="openDelete('${r.id}')">🗑️</button>
         </td>`;
@@ -490,6 +497,41 @@ function loginEfectores(id) {
 }
 
 // ─── EDIT / ADD ──────────────────────────────────────────────────────────────
+// ─── ÚLTIMA FACTURA ARCA → MAIL ──────────────────────────────────────────
+// Le pide al servidor (FACTURA_API_URL, ver supabase-config.js) que entre a ARCA con el
+// CUIT y la clave del médico, baje su última factura emitida y se la mande a su mail.
+// La clave NO viaja desde el navegador: el servidor la lee de Supabase por id.
+async function enviarUltimaFactura(id, btn) {
+  const r = data.find(x => String(x.id) === String(id));
+  if (!r) return;
+  if (typeof FACTURA_API_URL === 'undefined' || !FACTURA_API_URL) {
+    showToast('warn','⚠️','Falta configurar FACTURA_API_URL en supabase-config.js'); return;
+  }
+  if (!(r.cuit||'').trim())       { showToast('warn','⚠️','Cargá el CUIT del médico (✏️ Editar)'); return; }
+  if (!(r.clave_afip||'').trim()) { showToast('warn','⚠️','El médico no tiene Clave AFIP cargada'); return; }
+  if (!(r.mail||'').includes('@')){ showToast('warn','⚠️','El médico no tiene un mail válido'); return; }
+  if (!confirm(`Enviar la última factura de ARCA a ${r.mail}?`)) return;
+
+  const txt = btn.textContent; btn.disabled = true; btn.textContent = '⏳ ...';
+  try {
+    const res = await fetch(FACTURA_API_URL + '/api/ultima-factura', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ medico_id: r.id })
+    });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || 'Error');
+    showToast('ok','🧾','Procesando… te aviso cuando se envíe');
+    for (let i = 0; i < 60; i++) {                       // hasta ~4 min
+      await new Promise(ok => setTimeout(ok, 4000));
+      const s = await (await fetch(FACTURA_API_URL + '/api/ultima-factura/' + j.job_id)).json();
+      if (s.estado === 'ok')    { showToast('ok','✔', s.detalle); break; }
+      if (s.estado === 'error') { showToast('err','❌', s.detalle); break; }
+    }
+  } catch(e) {
+    showToast('err','❌','No se pudo enviar: ' + e.message);
+  } finally { btn.disabled = false; btn.textContent = txt; }
+}
+
 function openEdit(id) {
   editingId = id;
   const r = data.find(x => String(x.id) === String(id));
@@ -499,6 +541,7 @@ function openEdit(id) {
   document.getElementById('f_usuario').value = (r.usuario||'').trim();
   document.getElementById('f_pass').value    = r.contrasena || '';
   document.getElementById('f_afip').value    = r.clave_afip || '';
+  document.getElementById('f_cuit').value    = r.cuit || '';
   document.getElementById('f_comp').value    = (r.comp||'').trim();
   document.getElementById('f_mail').value    = r.mail || '';
   document.getElementById('f_telefono').value = r.telefono || '';
@@ -509,7 +552,7 @@ function openAdd() {
   editingId = null;
   document.getElementById('modalTitle').textContent = 'Agregar médico';
   document.getElementById('modalIcon').textContent  = '＋';
-  ['f_name','f_usuario','f_pass','f_afip','f_comp','f_mail','f_telefono'].forEach(id => document.getElementById(id).value = '');
+  ['f_name','f_usuario','f_pass','f_afip','f_cuit','f_comp','f_mail','f_telefono'].forEach(id => document.getElementById(id).value = '');
   openModal('editModal');
   setTimeout(() => document.getElementById('f_name').focus(), 150);
 }
@@ -523,6 +566,7 @@ async function saveRecord() {
     usuario:    document.getElementById('f_usuario').value.trim(),
     contrasena: document.getElementById('f_pass').value,
     clave_afip: document.getElementById('f_afip').value,
+    cuit:       document.getElementById('f_cuit').value.replace(/\D/g,''),
     comp:       document.getElementById('f_comp').value.trim(),
     mail:       document.getElementById('f_mail').value.trim(),
     telefono:   document.getElementById('f_telefono').value.trim(),
@@ -557,6 +601,7 @@ function abrirDetalleMedico(id) {
     { label: 'Usuario PAMI',   valor: r.usuario,    mono: true },
     { label: 'Contraseña',     valor: r.contrasena, mono: true },
     { label: 'Clave AFIP',     valor: r.clave_afip, mono: true },
+    { label: 'CUIT',           valor: r.cuit,       mono: true },
     { label: 'Comp.',          valor: r.comp,       mono: false },
     { label: 'Mail',           valor: r.mail,       mono: false },
     { label: 'Teléfono',       valor: r.telefono,   mono: true },
@@ -607,8 +652,8 @@ document.querySelectorAll('.modal-overlay').forEach(el => {
 
 // ─── EXPORT CSV ──────────────────────────────────────────────────────────────
 function exportCSV() {
-  const cols = ['nombre','usuario','contrasena','clave_afip','comp','mail','telefono'];
-  const labels = ['APELLIDO Y NOMBRE','USUARIO','CONTRASEÑA','CLAVE AFIP','COMP','MAIL','TELEFONO'];
+  const cols = ['nombre','usuario','contrasena','clave_afip','cuit','comp','mail','telefono'];
+  const labels = ['APELLIDO Y NOMBRE','USUARIO','CONTRASEÑA','CLAVE AFIP','CUIT','COMP','MAIL','TELEFONO'];
   const rows = [labels.join(';')];
   data.forEach(r => rows.push(cols.map(c => `"${(r[c]||'').replace(/"/g,'""')}"`).join(';')));
   const blob = new Blob(['\uFEFF' + rows.join('\n')], {type:'text/csv;charset=utf-8'});
@@ -627,6 +672,7 @@ const CSV_HEADER_MAP = {
   'CONTRASENA': 'contrasena', 'CONTRASEÑA': 'contrasena', 'CONTRASENA PAMI': 'contrasena', 'PASSWORD': 'contrasena',
   'CLAVE AFIP': 'clave_afip', 'CLAVEAFIP': 'clave_afip',
   'COMP': 'comp', 'COMP.': 'comp',
+  'CUIT': 'cuit',
   'MAIL': 'mail', 'MAIL / USUARIO': 'mail', 'EMAIL': 'mail',
   'TELEFONO': 'telefono', 'TELÉFONO': 'telefono', 'WHATSAPP': 'telefono'
 };
