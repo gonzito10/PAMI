@@ -113,6 +113,35 @@
   .icon-btn.padron:hover { color: var(--green); border-color: var(--green); }
   .icon-btn.factura:hover { color: var(--accent2); border-color: var(--accent2); }
   .icon-btn.factura:disabled { opacity:.6; cursor:wait; }
+  /* acciones agrupadas */
+  .actions-cell { width: 190px; }
+  .icon-btn.pill { border-color: var(--border); background: var(--surface2); padding: 5px 10px; font-size: 12px; font-weight: 500; }
+  .icon-btn.pill.padron:hover, .icon-btn.pill.factura:hover { background: rgba(0,201,167,.1); }
+  .icon-btn.factura.incompleto { opacity: .55; border-style: dashed; }
+  .icon-btn.more { font-size: 18px; line-height: 1; padding: 3px 9px; }
+  .row-menu { position: fixed; z-index: 300; min-width: 190px; background: var(--surface); border: 1px solid var(--border-hover);
+    border-radius: 10px; padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,.5); display: none; animation: slideIn .12s ease; }
+  .row-menu.open { display: block; }
+  .row-menu button { display: flex; width: 100%; align-items: center; gap: 10px; background: none; border: none; color: var(--text-dim);
+    padding: 9px 12px; border-radius: 7px; font-size: 13px; font-family: var(--sans); cursor: pointer; text-align: left; }
+  .row-menu button:hover { background: var(--surface2); color: var(--text); }
+  .row-menu button.danger:hover { color: var(--danger); }
+  .row-menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
+  /* estado del último envío */
+  .fac-estado { display: block; font-size: 11px; margin-top: 3px; font-family: var(--mono); color: var(--text-muted); }
+  .fac-estado.ok { color: var(--green); }
+  /* tabla: encabezado fijo y detalle visual */
+  .table-wrap { max-height: calc(100vh - 210px); overflow: auto; }
+  thead th { position: sticky; top: 0; z-index: 2; }
+  tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+  /* modal de factura */
+  .fac-resumen { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 20px; display: grid; gap: 8px; }
+  .fac-resumen div { display: flex; justify-content: space-between; gap: 16px; font-size: 13.5px; }
+  .fac-resumen span:first-child { color: var(--text-muted); font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; align-self: center; }
+  .fac-progreso { display: flex; align-items: center; gap: 14px; padding: 18px 4px; color: var(--text-dim); font-size: 14px; line-height: 1.5; }
+  .spinner { width: 22px; height: 22px; border: 3px solid var(--border); border-top-color: var(--accent2); border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 700px) { .table-wrap { padding: 12px; } .modal { padding: 22px; } }
   .empty-row td { text-align: center; padding: 48px; color: var(--text-muted); font-size: 14px; }
 
   .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.7); backdrop-filter: blur(4px); z-index: 200; align-items: center; justify-content: center; }
@@ -203,6 +232,15 @@
 <div class="statusbar">
   <span id="statusLeft">Cargando...</span>
   <span>Datos en Supabase · <span id="lastSaved">—</span></span>
+</div>
+
+<!-- FACTURA MODAL -->
+<div class="modal-overlay" id="facturaModal">
+  <div class="modal" style="max-width:460px">
+    <button class="modal-close" onclick="cerrarFactura()">✕</button>
+    <div class="modal-title"><span>🧾</span> Enviar última factura</div>
+    <div id="facturaBody"></div>
+  </div>
 </div>
 
 <!-- EDIT / ADD MODAL -->
@@ -372,7 +410,7 @@ function render(query) {
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td class="row-num">${vi+1}</td>
-        <td class="td-name"><span class="nombre-link" title="Ver todos los datos" onclick="abrirDetalleMedico('${r.id}')">${hl(r.nombre||'', q)}</span></td>
+        <td class="td-name"><span class="nombre-link" title="Ver todos los datos" onclick="abrirDetalleMedico('${r.id}')">${hl(r.nombre||'', q)}</span>${estadoFactura(r)}</td>
         <td class="td-mono">
           <div class="cell-copyable">
             <span>${hl((r.usuario||'').trim(), q)}</span>
@@ -396,11 +434,9 @@ function render(query) {
           </div>
         </td>
         <td class="actions-cell">
-          <button class="icon-btn efect" title="Ingresar a Efectores PAMI" onclick="loginEfectores('${r.id}')">🔐 Efect.</button>
-          <button class="icon-btn padron" title="Ver Padrón" onclick="abrirPadron('${r.id}')">📋 Padrón</button>
-          <button class="icon-btn factura" title="Descargar última factura de ARCA y enviarla por mail al médico" onclick="enviarUltimaFactura('${r.id}', this)">🧾 Factura</button>
-          <button class="icon-btn edit" title="Editar" onclick="openEdit('${r.id}')">✏️</button>
-          <button class="icon-btn del"  title="Eliminar" onclick="openDelete('${r.id}')">🗑️</button>
+          <button class="icon-btn pill padron" title="Ver Padrón" onclick="abrirPadron('${r.id}')">📋 Padrón</button>
+          <button class="icon-btn pill factura ${facturaFaltante(r)?'incompleto':''}" title="${facturaFaltante(r) ? 'Falta: ' + facturaFaltante(r) : 'Descargar la última factura de ARCA y enviarla por mail'}" onclick="enviarUltimaFactura('${r.id}')">🧾 Factura</button>
+          <button class="icon-btn more" title="Más acciones" onclick="abrirMenu(event,'${r.id}')">⋯</button>
         </td>`;
       tbody.appendChild(tr);
     });
@@ -498,38 +534,92 @@ function loginEfectores(id) {
 
 // ─── EDIT / ADD ──────────────────────────────────────────────────────────────
 // ─── ÚLTIMA FACTURA ARCA → MAIL ──────────────────────────────────────────
-// Le pide al servidor (FACTURA_API_URL, ver supabase-config.js) que entre a ARCA con el
-// CUIT y la clave del médico, baje su última factura emitida y se la mande a su mail.
-// La clave NO viaja desde el navegador: el servidor la lee de Supabase por id.
-async function enviarUltimaFactura(id, btn) {
+// El servidor (FACTURA_API_URL) entra a ARCA con el CUIT y la clave del médico (las lee de
+// Supabase por id; la clave no viaja desde el navegador), baja la última factura emitida y
+// la envía al mail del médico.
+function facturaFaltante(r) {
+  const f = [];
+  if (!(r.cuit||'').trim()) f.push('CUIT');
+  if (!(r.clave_afip||'').trim()) f.push('Clave AFIP');
+  if (!(r.mail||'').includes('@')) f.push('mail');
+  return f.join(', ');
+}
+function estadoFactura(r) {
+  if (!r.factura_enviada_at) return '';
+  const d = new Date(r.factura_enviada_at);
+  return `<span class="fac-estado ok">✔ Factura enviada ${d.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'})}</span>`;
+}
+
+// menú "⋯"
+function abrirMenu(ev, id) {
+  ev.stopPropagation();
+  let m = document.getElementById('rowMenu');
+  if (!m) { m = document.createElement('div'); m.id = 'rowMenu'; m.className = 'row-menu'; document.body.appendChild(m); }
+  m.innerHTML = `
+    <button onclick="cerrarMenu();loginEfectores('${id}')">🔐 Ingresar a Efectores</button>
+    <button onclick="cerrarMenu();openEdit('${id}')">✏️ Editar</button>
+    <hr>
+    <button class="danger" onclick="cerrarMenu();openDelete('${id}')">🗑️ Eliminar</button>`;
+  const rc = ev.currentTarget.getBoundingClientRect();
+  m.style.top = Math.min(rc.bottom + 4, window.innerHeight - 150) + 'px';
+  m.style.left = Math.max(8, rc.right - 190) + 'px';
+  m.classList.add('open');
+}
+function cerrarMenu() { const m = document.getElementById('rowMenu'); if (m) m.classList.remove('open'); }
+document.addEventListener('click', cerrarMenu);
+window.addEventListener('scroll', cerrarMenu, true);
+
+// modal de envío
+let facturaBusy = false;
+function cerrarFactura() { if (!facturaBusy) closeModal('facturaModal'); }
+
+function enviarUltimaFactura(id) {
   const r = data.find(x => String(x.id) === String(id));
   if (!r) return;
   if (typeof FACTURA_API_URL === 'undefined' || !FACTURA_API_URL) {
     showToast('warn','⚠️','Falta configurar FACTURA_API_URL en supabase-config.js'); return;
   }
-  if (!(r.cuit||'').trim())       { showToast('warn','⚠️','Cargá el CUIT del médico (✏️ Editar)'); return; }
-  if (!(r.clave_afip||'').trim()) { showToast('warn','⚠️','El médico no tiene Clave AFIP cargada'); return; }
-  if (!(r.mail||'').includes('@')){ showToast('warn','⚠️','El médico no tiene un mail válido'); return; }
-  if (!confirm(`Enviar la última factura de ARCA a ${r.mail}?`)) return;
+  const falta = facturaFaltante(r);
+  if (falta) { showToast('warn','⚠️','Falta cargar: ' + falta + ' (menú ⋯ → Editar)'); return; }
+  document.getElementById('facturaBody').innerHTML = `
+    <div class="fac-resumen">
+      <div><span>Médico</span><b>${escHtml(r.nombre||'')}</b></div>
+      <div><span>CUIT</span><span style="font-family:var(--mono)">${escHtml(r.cuit)}</span></div>
+      <div><span>Se envía a</span><span>${escHtml((r.mail||'').trim())}</span></div>
+    </div>
+    <div class="confirm-text">Se descargará de ARCA la última factura emitida por este médico y se enviará por mail.</div>
+    <div class="modal-footer" style="margin-top:0">
+      <button class="btn btn-ghost" onclick="cerrarFactura()">Cancelar</button>
+      <button class="btn btn-success" onclick="confirmarFactura('${r.id}')">🧾 Enviar</button>
+    </div>`;
+  openModal('facturaModal');
+}
 
-  const txt = btn.textContent; btn.disabled = true; btn.textContent = '⏳ ...';
+async function confirmarFactura(id) {
+  const r = data.find(x => String(x.id) === String(id));
+  const body = document.getElementById('facturaBody');
+  const paso = (t) => body.innerHTML = `<div class="fac-progreso"><div class="spinner"></div><div>${t}<br><small style="color:var(--text-muted)">Puede tardar 1 a 3 minutos. No cierres la página.</small></div></div>`;
+  const fin = (ok, msg) => { facturaBusy = false; body.innerHTML = `<div class="fac-progreso"><div style="font-size:26px">${ok?'✅':'❌'}</div><div>${escHtml(msg)}</div></div><div class="modal-footer" style="margin-top:8px"><button class="btn btn-ghost" onclick="cerrarFactura()">Cerrar</button></div>`; };
+  facturaBusy = true; paso('Conectando con el servidor…');
   try {
     const res = await fetch(FACTURA_API_URL + '/api/ultima-factura', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ medico_id: r.id })
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ medico_id: r.id })
     });
     const j = await res.json();
     if (!res.ok) throw new Error(j.detail || 'Error');
-    showToast('ok','🧾','Procesando… te aviso cuando se envíe');
-    for (let i = 0; i < 60; i++) {                       // hasta ~4 min
+    paso('Entrando a ARCA, descargando y enviando la factura…');
+    for (let i = 0; i < 75; i++) {                       // hasta ~5 min
       await new Promise(ok => setTimeout(ok, 4000));
       const s = await (await fetch(FACTURA_API_URL + '/api/ultima-factura/' + j.job_id)).json();
-      if (s.estado === 'ok')    { showToast('ok','✔', s.detalle); break; }
-      if (s.estado === 'error') { showToast('err','❌', s.detalle); break; }
+      if (s.estado === 'ok') {
+        db.from('medicos').update({ factura_enviada_at: new Date().toISOString() }).eq('id', r.id)
+          .then(() => loadData()).catch(() => {});       // si la columna no existe, se ignora
+        return fin(true, s.detalle);
+      }
+      if (s.estado === 'error') return fin(false, s.detalle);
     }
-  } catch(e) {
-    showToast('err','❌','No se pudo enviar: ' + e.message);
-  } finally { btn.disabled = false; btn.textContent = txt; }
+    fin(false, 'Tardó demasiado. Revisá si llegó el mail antes de reintentar.');
+  } catch(e) { fin(false, 'No se pudo enviar: ' + e.message); }
 }
 
 function openEdit(id) {
