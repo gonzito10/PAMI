@@ -20,3 +20,9 @@ Si no hay pedidos, termina en segundos y no instala nada.
 - GitHub desactiva los workflows programados si el repo está 60 días sin actividad: hay que reactivarlos en Actions.
 - Los logs del workflow son públicos si el repo es público: el script no imprime claves, CUITs ni mails.
 - Un médico no puede recibir dos facturas en menos de 10 minutos (anti-abuso).
+
+## Ingreso a ARCA desde la app (menú ⋯ → 🏛️ Ingresar a ARCA)
+Abre el login de ARCA con el CUIT y la Clave AFIP del médico. Para que ingrese solo:
+1. Instalar la extensión **Tampermonkey** en el navegador.
+2. Abrir https://raw.githubusercontent.com/gonzito10/PAMI/main/herramientas/arca-autologin.user.js y tocar **Instalar**.
+Sin el script, el botón abre ARCA y copia la Clave AFIP al portapapeles para pegarla.

@@ -584,6 +584,25 @@ function loginEfectores(id) {
   window.open(url, '_blank');
 }
 
+// Abre el login de ARCA con el CUIT y la clave AFIP del médico.
+// Con el script de Tampermonkey instalado (herramientas/arca-autologin.user.js) ingresa solo; los datos van en el
+// fragmento (#), que el navegador no envía a ningún servidor. Sin el script, se copia la clave al portapapeles.
+function ingresarArca(id) {
+  const r = data.find(x => String(x.id) === String(id));
+  const cuit = r ? cuitDe(r) : '', clave = r ? (r.clave_afip||'').trim() : '';
+  if (!cuit || !clave) { showToast('warn','⚠️','Faltan el CUIT o la Clave AFIP del médico.'); return; }
+  const base = 'https://auth.afip.gob.ar/contribuyente_/login.xhtml';
+  if (document.documentElement.dataset.arcaAutologin === '1') {
+    window.open(base + '#_u=' + cuit + '&_p=' + encodeURIComponent(clave), '_blank', 'noopener');
+    showToast('ok','🏛️','Ingresando a ARCA…');
+  } else {
+    window.open(base, '_blank', 'noopener');
+    (navigator.clipboard ? navigator.clipboard.writeText(clave) : Promise.reject()).then(
+      () => showToast('ok','📋','CUIT ' + cuit + ' · la Clave AFIP quedó copiada: pegala en ARCA'),
+      () => showToast('warn','⚠️','CUIT ' + cuit + ' · copiá la Clave AFIP a mano (Editar)'));
+  }
+}
+
 // ─── EDIT / ADD ──────────────────────────────────────────────────────────────
 // ─── TEMA ────────────────────────────────────────────────────────────────
 function aplicarTema(t) {
@@ -698,6 +717,7 @@ function abrirMenu(ev, id) {
   if (!m) { m = document.createElement('div'); m.id = 'rowMenu'; m.className = 'row-menu'; document.body.appendChild(m); }
   m.innerHTML = `
     <button onclick="cerrarMenu();loginEfectores('${id}')">🔐 Ingresar a Efectores</button>
+    <button onclick="cerrarMenu();ingresarArca('${id}')">🏛️ Ingresar a ARCA</button>
     <button onclick="cerrarMenu();openEdit('${id}')">✏️ Editar</button>
     <hr>
     <button class="danger" onclick="cerrarMenu();openDelete('${id}')">🗑️ Eliminar</button>`;
