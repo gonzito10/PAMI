@@ -131,8 +131,6 @@
   .fac-estado { display: block; font-size: 11px; margin-top: 3px; font-family: var(--mono); color: var(--text-muted); }
   .fac-estado.ok { color: var(--green); }
   /* tabla: encabezado fijo y detalle visual */
-  .table-wrap { max-height: calc(100vh - 210px); overflow: auto; }
-  thead th { position: sticky; top: 0; z-index: 2; }
   tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   /* tema claro */
   [data-theme="light"] { --bg:#f3f5fa; --surface:#ffffff; --surface2:#eef1f8; --border:#d7dcea; --border-hover:#a9b6d8;
@@ -239,6 +237,7 @@
   <button class="btn btn-ghost" onclick="exportCSV()">⬇ Exportar CSV</button>
   <button class="btn btn-ghost" onclick="toggleAllPass()">👁 Ver/Ocultar claves</button>
   <button class="btn btn-ghost" id="btn-mail-config" onclick="openMailConfig()">✉ Configurar mail</button>
+  <button class="btn btn-ghost" onclick="completarCuits()" title="Completa el CUIT vacío con los 11 números del usuario UP">🆔 Completar CUIT</button>
   <button class="btn btn-ghost" id="btn-theme" onclick="toggleTheme()" title="Cambiar tema claro/oscuro">🌙</button>
 </div>
 <div class="chips" id="chips"></div>
@@ -602,7 +601,7 @@ try { aplicarTema(localStorage.getItem('pami_tema') || 'dark'); } catch(e) { apl
 let filtroActivo = 'todos';
 const FILTROS = {
   todos:      { label: 'Todos',                     fn: r => true },
-  sincuit:    { label: 'Sin CUIT',                  fn: r => !(r.cuit||'').trim() },
+  sincuit:    { label: 'Sin CUIT',                  fn: r => !cuitDe(r) },
   incompleto: { label: 'Datos incompletos',         fn: r => !!facturaFaltante(r) },
   sinfactura: { label: 'Sin factura este mes',      fn: r => { if (!r.factura_enviada_at) return true; const d = new Date(r.factura_enviada_at), h = new Date(); return d.getMonth() !== h.getMonth() || d.getFullYear() !== h.getFullYear(); } },
 };
@@ -652,9 +651,31 @@ async function correrMasivo(ids) {
 // El botón deja un pedido en la tabla facturas_cola. Un proceso de GitHub Actions (cada 5 min) lee
 // el CUIT y la clave del médico desde Supabase, baja su última factura de ARCA y se la envía por mail.
 // La clave nunca viaja por el navegador.
+// CUIT = los primeros 11 números que siguen a "UP" en el usuario PAMI (ej: UP20123456789 → 20123456789)
+function cuitDeUsuario(u) {
+  const d = String(u||'').replace(/^\s*up/i,'').replace(/\D/g,'');
+  return d.length >= 11 ? d.slice(0,11) : '';
+}
+function cuitDe(r) {
+  const c = String(r.cuit||'').replace(/\D/g,'');
+  return c.length === 11 ? c : cuitDeUsuario(r.usuario);
+}
+async function completarCuits() {
+  const falt = data.filter(r => String(r.cuit||'').replace(/\D/g,'').length !== 11 && cuitDeUsuario(r.usuario));
+  const sin  = data.filter(r => String(r.cuit||'').replace(/\D/g,'').length !== 11 && !cuitDeUsuario(r.usuario));
+  if (!falt.length) { showToast('warn','ℹ️', sin.length ? sin.length + ' médicos sin CUIT y sin usuario UP válido' : 'Todos los médicos ya tienen CUIT'); return; }
+  if (!confirm(`Completar el CUIT de ${falt.length} médicos con los 11 números de su usuario UP?`)) return;
+  let ok = 0, mal = 0;
+  for (const r of falt) {
+    const { error } = await db.from('medicos').update({ cuit: cuitDeUsuario(r.usuario) }).eq('id', r.id);
+    error ? mal++ : ok++;
+  }
+  await loadData();
+  showToast(mal ? 'err' : 'ok', mal ? '⚠️' : '✔', `CUIT completado en ${ok} médicos` + (mal ? ` (${mal} con error: ¿falta la columna cuit en Supabase?)` : '') + (sin.length ? ` · ${sin.length} sin usuario UP válido` : ''));
+}
 function facturaFaltante(r) {
   const f = [];
-  if (!(r.cuit||'').trim()) f.push('CUIT');
+  if (!cuitDe(r)) f.push('CUIT');
   if (!(r.clave_afip||'').trim()) f.push('Clave AFIP');
   if (!(r.mail||'').includes('@')) f.push('mail');
   return f.join(', ');
@@ -711,7 +732,7 @@ function enviarUltimaFactura(id) {
   document.getElementById('facturaBody').innerHTML = `
     <div class="fac-resumen">
       <div><span>Médico</span><b>${escHtml(r.nombre||'')}</b></div>
-      <div><span>CUIT</span><span style="font-family:var(--mono)">${escHtml(r.cuit)}</span></div>
+      <div><span>CUIT</span><span style="font-family:var(--mono)">${escHtml(cuitDe(r))}</span></div>
       <div><span>Se envía a</span><span>${escHtml((r.mail||'').trim())}</span></div>
     </div>
     <div class="confirm-text">Se pone en cola. En unos minutos (hasta ~10) se descarga de ARCA la última factura emitida y se envía por mail. Podés cerrar la página.</div>
@@ -738,7 +759,7 @@ function openEdit(id) {
   document.getElementById('f_usuario').value = (r.usuario||'').trim();
   document.getElementById('f_pass').value    = r.contrasena || '';
   document.getElementById('f_afip').value    = r.clave_afip || '';
-  document.getElementById('f_cuit').value    = r.cuit || '';
+  document.getElementById('f_cuit').value    = cuitDe(r);
   document.getElementById('f_comp').value    = (r.comp||'').trim();
   document.getElementById('f_mail').value    = r.mail || '';
   document.getElementById('f_telefono').value = r.telefono || '';
@@ -763,7 +784,7 @@ async function saveRecord() {
     usuario:    document.getElementById('f_usuario').value.trim(),
     contrasena: document.getElementById('f_pass').value,
     clave_afip: document.getElementById('f_afip').value,
-    cuit:       document.getElementById('f_cuit').value.replace(/\D/g,''),
+    cuit:       document.getElementById('f_cuit').value.replace(/\D/g,'') || cuitDeUsuario(document.getElementById('f_usuario').value),
     comp:       document.getElementById('f_comp').value.trim(),
     mail:       document.getElementById('f_mail').value.trim(),
     telefono:   document.getElementById('f_telefono').value.trim(),
@@ -798,7 +819,7 @@ function abrirDetalleMedico(id) {
     { label: 'Usuario PAMI',   valor: r.usuario,    mono: true },
     { label: 'Contraseña',     valor: r.contrasena, mono: true },
     { label: 'Clave AFIP',     valor: r.clave_afip, mono: true },
-    { label: 'CUIT',           valor: r.cuit,       mono: true },
+    { label: 'CUIT',           valor: cuitDe(r),    mono: true },
     { label: 'Comp.',          valor: r.comp,       mono: false },
     { label: 'Mail',           valor: r.mail,       mono: false },
     { label: 'Teléfono',       valor: r.telefono,   mono: true },

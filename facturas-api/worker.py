@@ -56,9 +56,11 @@ def main():
             if reciente:
                 cerrar("error", "Ya se envió hace menos de 10 minutos."); continue
 
-            m = (get("medicos", select="nombre,cuit,clave_afip,mail", id="eq." + p["medico_id"]) or [None])[0]
+            m = (get("medicos", select="nombre,cuit,usuario,clave_afip,mail", id="eq." + p["medico_id"]) or [None])[0]
             if not m: cerrar("error", "Médico no encontrado."); continue
             cuit = re.sub(r"\D", "", m.get("cuit") or "")
+            if len(cuit) != 11:   # si no hay CUIT cargado: los 11 números que siguen a "UP" en el usuario
+                cuit = re.sub(r"\D", "", re.sub(r"^\s*up", "", m.get("usuario") or "", flags=re.I))[:11]
             if len(cuit) != 11: cerrar("error", "CUIT del médico inválido o vacío."); continue
             if not m.get("clave_afip"): cerrar("error", "El médico no tiene Clave AFIP."); continue
             if "@" not in (m.get("mail") or ""): cerrar("error", "El médico no tiene mail válido."); continue
