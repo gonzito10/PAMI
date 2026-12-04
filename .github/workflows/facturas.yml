@@ -1,4 +1,4 @@
-name: Enviar facturas ARCA
+name: Enviar facturas ARCA y padrones
 
 on:
   schedule:
@@ -35,7 +35,7 @@ jobs:
         working-directory: facturas-api
         run: pip install -q requests && python worker.py --check
       - name: Instalar navegador
-        if: steps.check.outputs.has_work == 'true'
+        if: steps.check.outputs.has_facturas == 'true'
         working-directory: facturas-api
         run: pip install -q -r requirements.txt && python -m playwright install --with-deps chromium
       - name: Procesar pedidos
