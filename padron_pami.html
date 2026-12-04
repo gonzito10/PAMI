@@ -294,7 +294,7 @@
       <button class="modal-close" onclick="cerrarMailPreModal()">×</button>
     </div>
     <div class="modal-body">
-      <p style="font-size:13px;color:var(--muted);margin-bottom:18px;line-height:1.6">Se generarán y descargarán los archivos seleccionados. Luego se abrirá el cliente de mail con el correo prellenado. Si ya tenés los archivos generados, podés desmarcar ambas opciones y enviar solo el mail.</p>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:18px;line-height:1.6">Se generan los archivos seleccionados y se envían <b>automáticamente</b> por mail al médico (a los pocos minutos), sin abrir ningún programa de correo ni descargar nada.</p>
       <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:20px">
         <label class="col-check checked" id="mail-chk-wrap-excel" onclick="toggleMailChk('excel')">
           <input type="checkbox" id="mail-chk-excel" checked onclick="event.stopPropagation();syncMailChkClass('excel')">
@@ -772,14 +772,13 @@ function buildHtmlPadron(data,nombreMedico,fecha,baseFilename){
   return`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Padrón PAMI · ${esc(nombreMedico)}</title><style>body{font-family:sans-serif;background:#f0f2f5;color:#1a1f2e}header{background:#0057a8;color:#fff;padding:16px 32px}table{width:100%;border-collapse:collapse;font-size:13px}th{background:#003d94;color:#fff;padding:10px 14px;text-align:left}td{padding:9px 14px;border-bottom:1px solid #e2e6ec}tr:nth-child(even){background:#f7f8fa}.cell-beneficio{font-family:monospace;color:#0057a8}.badge-00{background:#dbeafe;color:#1d4ed8;padding:2px 8px;border-radius:10px;font-size:11px}.badge-other{background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:10px;font-size:11px}</style></head><body><header><h2>Padrón PAMI · ${esc(nombreMedico)}</h2><p>Generado el ${fecha} · ${data.length} afiliados (${titulares} titulares)</p></header><table><thead><tr><th>N° Beneficio</th><th>Grado</th><th>Apellido y Nombre</th><th>Tipo Doc</th><th>N° Documento</th><th>Fecha Nacimiento</th><th>Módulos</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
 }
 
-function dlBlob(blob,filename){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();URL.revokeObjectURL(a.href);}
+function dlBlob(blob,filename){if(window.__capt){window.__capt.push({filename,blob});return;}const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();URL.revokeObjectURL(a.href);}
 
 // ── MAIL ──────────────────────────────────────────────────────────────────────
 async function enviarPorMail() {
   const mailMedico = medicoActivo ? (medicoActivo.mail||'').trim() : '';
   if (!mailMedico) { alert('⚠ Este médico no tiene mail cargado.'); return; }
-  const {data:cfg} = await db.from('config').select('valor').eq('clave','mail_config').maybeSingle();
-  if (!cfg || !JSON.parse(cfg.valor||'{}').mail) { alert('⚠ No hay mail remitente configurado. Andá a Gestión de Usuarios → Configurar mail.'); return; }
+  if (!medicoActivo.id) { alert('⚠ No se encontró al médico en Gestión de Usuarios.'); return; }
   document.getElementById('mail-pre-titulo').textContent = '✉ Enviar padrón · ' + (medicoActivo?.nombre||'');
   document.getElementById('mail-chk-excel').checked = true; syncMailChkClass('excel');
   document.getElementById('mail-chk-pdf').checked = true; syncMailChkClass('pdf');
@@ -790,49 +789,62 @@ function cerrarMailPreModal() { document.getElementById('mail-pre-modal-overlay'
 function toggleMailChk(tipo){const c=document.getElementById('mail-chk-'+tipo);c.checked=!c.checked;syncMailChkClass(tipo);}
 function updateMailOkBtnLabel(){
   const hay = document.getElementById('mail-chk-excel').checked || document.getElementById('mail-chk-pdf').checked;
-  document.getElementById('mail-ok-btn').textContent = hay ? '✉ Generar y enviar' : '✉ Enviar sin generar archivos';
+  document.getElementById('mail-ok-btn').textContent = hay ? '✉ Generar y enviar' : '✉ Desmarcá al menos un archivo';
 }
 function syncMailChkClass(tipo){document.getElementById('mail-chk-wrap-'+tipo).classList.toggle('checked',document.getElementById('mail-chk-'+tipo).checked);updateMailOkBtnLabel();}
+
+function blobABase64(blob){return new Promise((ok,err)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(',')[1]);r.onerror=err;r.readAsDataURL(blob);});}
 
 async function confirmarEnvioMail() {
   const inclExcel = document.getElementById('mail-chk-excel').checked;
   const inclPdf   = document.getElementById('mail-chk-pdf').checked;
+  if (!inclExcel && !inclPdf) { toast('⚠ Elegí al menos un archivo (Excel o PDF)'); return; }
   cerrarMailPreModal();
-  const {data:cfgRow} = await db.from('config').select('valor').eq('clave','mail_config').maybeSingle();
-  const cfg = cfgRow ? JSON.parse(cfgRow.valor||'{}') : {};
   const mailMedico = medicoActivo ? (medicoActivo.mail||'').trim() : '';
   const nombreMedico = medicoActivo ? medicoActivo.nombre : 'el médico';
   const data = filteredData.length>0?filteredData:allData;
-  const fecha = new Date().toLocaleDateString('es-AR');
   const nombreArchivoBase = 'PADRON ' + (nombreMedico||'').trim().toUpperCase();
-  const archivos = [];
-  const hayArchivos = inclExcel || inclPdf;
   const btn = document.getElementById('btn-enviar-mail');
-  btn.disabled = true; btn.textContent = hayArchivos ? '⏳ Generando...' : '⏳ Preparando...';
+  btn.disabled = true; btn.textContent = '⏳ Generando...';
+  window.__capt = [];                       // dlBlob guarda los archivos en lugar de descargarlos
   try {
-    if (inclExcel) {
-      const fnExcel = nombreArchivoBase + '.xls';
-      exportToExcel(data, COLS, '', fnExcel);
-      archivos.push(fnExcel);
-      await new Promise(r=>setTimeout(r,300));
-    }
+    if (inclExcel) exportToExcel(data, COLS, '', nombreArchivoBase + '.xls');
     if (inclPdf) {
       const {jsPDF}=window.jspdf; const doc=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
       doc.setFillColor(0,61,148);doc.rect(0,0,297,18,'F');doc.setTextColor(255,255,255);doc.setFontSize(11);doc.setFont('helvetica','bold');doc.text('PAMI · Padrón · '+nombreMedico,14,12);
       doc.autoTable({startY:20,head:[COLS.map(c=>c.label)],body:data.map(row=>COLS.map(c=>String(row[c.key]||'').trim())),styles:{font:'helvetica',fontSize:8},headStyles:{fillColor:[0,87,168],textColor:255,fontStyle:'bold'},margin:{left:10,right:10}});
-      const blob=doc.output('blob');
-      const fnPdf = nombreArchivoBase + '.pdf';
-      dlBlob(blob,fnPdf);
-      archivos.push(fnPdf);
-      await new Promise(r=>setTimeout(r,300));
+      dlBlob(doc.output('blob'), nombreArchivoBase + '.pdf');
     }
-    const asunto=encodeURIComponent('Padrón de Afiliados PAMI · '+nombreMedico+' · '+fecha);
-    const lineaArchivos = archivos.length ? ('\n\nArchivos: '+archivos.join(', ')) : '\n\n(Adjuntá manualmente el padrón antes de enviar)';
-    const cuerpo=encodeURIComponent('Estimado/a '+nombreMedico+',\n\nAdjunto el padrón de afiliados PAMI actualizado al '+fecha+'.'+lineaArchivos+(cfg.nombre?'\n\n'+cfg.nombre:''));
-    window.location.href=`mailto:${mailMedico}?subject=${asunto}&body=${cuerpo}`;
-    toast(hayArchivos ? '✉ Mail preparado para: ' + mailMedico : '✉ Mail preparado (sin generar archivos) para: ' + mailMedico);
+    const capt = window.__capt; window.__capt = null;
+    btn.textContent = '⏳ Enviando...';
+    const adjuntos = [];
+    for (const f of capt) adjuntos.push({ nombre: f.filename, tipo: f.blob.type || 'application/octet-stream', b64: await blobABase64(f.blob) });
+    const id = (crypto.randomUUID ? crypto.randomUUID() : ([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g,c=>(c^crypto.getRandomValues(new Uint8Array(1))[0]&15>>c/4).toString(16)));
+    const { error } = await db.from('mails_cola').insert({ id, medico_id: String(medicoActivo.id), tipo: 'padron', adjuntos, estado: 'pendiente' });
+    if (error) {
+      if (/mails_cola|relation|schema cache/i.test(error.message)) toast('❌ Falta crear la tabla mails_cola en Supabase (ver facturas-api/setup_padron.sql)');
+      else toast('❌ No se pudo encolar el mail: ' + error.message);
+      return;
+    }
+    toast('✉ Padrón en cola: se enviará a ' + mailMedico + ' en unos minutos');
+    seguirMail(id, mailMedico);
+  } catch(e) {
+    toast('❌ Error al generar el padrón: ' + e.message);
   } finally {
+    window.__capt = null;
     btn.disabled=false; btn.textContent='✉ Enviar por mail';
+  }
+}
+
+// Consulta el estado del pedido (vista mails_estado) hasta ~15 min y avisa cuando termina.
+async function seguirMail(id, mail) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 15000));
+    try {
+      const { data: e } = await db.from('mails_estado').select('estado,detalle').eq('id', id).maybeSingle();
+      if (e && e.estado === 'ok')    { toast('✅ Padrón enviado a ' + mail); return; }
+      if (e && e.estado === 'error') { toast('❌ No se pudo enviar el padrón: ' + (e.detalle || 'error')); return; }
+    } catch(err) {}
   }
 }
 

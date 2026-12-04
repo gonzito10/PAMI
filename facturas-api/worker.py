@@ -1,10 +1,11 @@
-"""Procesa los pedidos pendientes de facturas_cola (lo ejecuta GitHub Actions cada 5 minutos).
+"""Procesa los pedidos pendientes de facturas_cola y mails_cola (lo ejecuta GitHub Actions cada 5 minutos).
 Por cada pedido: lee CUIT/clave/mail del médico en Supabase, baja su última factura emitida de ARCA
 y se la envía por mail. NO imprime datos sensibles (los logs de Actions son públicos si el repo es público).
 
-  python worker.py --check     -> escribe has_work=true|false en $GITHUB_OUTPUT
+  python worker.py --check     -> escribe has_work y has_facturas (true|false) en $GITHUB_OUTPUT
   python worker.py             -> procesa hasta MAX_POR_CORRIDA pedidos"""
-import os, re, sys
+import base64, os, re, smtplib, sys
+from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 import requests
 
@@ -28,18 +29,73 @@ def pendientes():
     return get("facturas_cola", select="id,medico_id", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
 
 
+def mails_pendientes(campos="id"):
+    try:
+        return get("mails_cola", select=campos, estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
+    except requests.HTTPError:        # la tabla todavía no existe
+        return []
+
+
+MAX_ADJUNTOS_BYTES = 20 * 1024 * 1024
+
+
+def procesar_mails():
+    """Padrón por mail: el destinatario, el asunto y el texto los define el servidor (no la app),
+    así nadie puede usar la cola para mandar mails a cualquier dirección. Los adjuntos se borran al terminar."""
+    for p in mails_pendientes("id,medico_id,adjuntos"):
+        if not patch("mails_cola", {"id": "eq." + p["id"], "estado": "eq.pendiente"}, {"estado": "procesando"}):
+            continue
+
+        def cerrar(estado, detalle):
+            patch("mails_cola", {"id": "eq." + p["id"]}, {"estado": estado, "detalle": detalle, "procesado": iso(ahora()), "adjuntos": None})
+
+        try:
+            m = (get("medicos", select="nombre,mail", id="eq." + p["medico_id"]) or [None])[0]
+            if not m: cerrar("error", "Médico no encontrado."); continue
+            if "@" not in (m.get("mail") or ""): cerrar("error", "El médico no tiene mail válido."); continue
+            adj = p.get("adjuntos") or []
+            if not adj: cerrar("error", "No hay archivos adjuntos."); continue
+
+            msg = EmailMessage()
+            msg["From"] = os.environ["SMTP_USER"]; msg["To"] = m["mail"].strip()
+            msg["Subject"] = "Padrón de Afiliados PAMI · %s · %s" % (m["nombre"], ahora().astimezone(timezone(timedelta(hours=-3))).strftime("%d/%m/%Y"))
+            msg.set_content("Estimado/a %s,\n\nAdjunto el padrón de afiliados PAMI actualizado.\n\nSaludos." % m["nombre"])
+            total = 0
+            for a in adj:
+                nombre = os.path.basename(str(a.get("nombre", ""))).strip()
+                if not re.search(r"\.(xls|pdf)$", nombre, re.I): continue
+                datos = base64.b64decode(a.get("b64", ""))
+                total += len(datos)
+                if total > MAX_ADJUNTOS_BYTES: raise ValueError("Los adjuntos superan los 20 MB.")
+                sub = "pdf" if nombre.lower().endswith(".pdf") else "vnd.ms-excel"
+                msg.add_attachment(datos, maintype="application", subtype=sub, filename=nombre)
+            if not total: cerrar("error", "Sin adjuntos válidos (.xls o .pdf)."); continue
+
+            with smtplib.SMTP(os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT", 587))) as s:
+                s.starttls(); s.login(os.environ["SMTP_USER"], os.environ["SMTP_PASS"]); s.send_message(msg)
+            cerrar("ok", "Padrón enviado a " + m["mail"].strip()); print("mail", p["id"], "ok")
+        except ValueError as e:
+            cerrar("error", str(e)); print("mail", p["id"], "error controlado")
+        except Exception as e:
+            cerrar("error", "Error inesperado. Reintentá más tarde."); print("mail", p["id"], "error:", type(e).__name__)
+
+
 def main():
     if "--check" in sys.argv:
-        hay = bool(pendientes())
+        fac, mails = bool(pendientes()), bool(mails_pendientes())
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
-            f.write(f"has_work={'true' if hay else 'false'}\n")
-        print("pedidos pendientes:", hay); return
-
-    import arca_core  # recién acá (necesita Playwright)
+            f.write(f"has_facturas={'true' if fac else 'false'}\nhas_work={'true' if (fac or mails) else 'false'}\n")
+        print("pedidos pendientes: facturas =", fac, "| mails =", mails); return
 
     # pedidos que quedaron "procesando" hace más de 1 hora (corrida interrumpida)
     patch("facturas_cola", {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
           {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
+
+    procesar_mails()                # no necesita navegador
+    if not pendientes():
+        return
+
+    import arca_core  # recién acá (necesita Playwright)
 
     for p in pendientes():
         # tomar el pedido (si otro proceso ya lo tomó, no devuelve filas)
