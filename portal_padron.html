@@ -333,14 +333,15 @@ async function ingresar() {
 
   btn.disabled = true; btn.textContent = 'Verificando...';
   try {
-    const { data: row, error } = await db.from('medicos').select('*').ilike('usuario', usuario).maybeSingle();
+    // Función del servidor que devuelve SOLO el nombre y el padrón de ese médico (nunca claves ni otros datos)
+    const { data: row, error } = await db.rpc('portal_padron', { p_usuario: usuario });
     if (error) throw error;
     if (!row) {
       errEl.textContent = 'Usuario no encontrado. Verificá que esté bien escrito.';
       btn.disabled = false; btn.textContent = 'Ingresar';
       return;
     }
-    medicoActivo = { id: row.id, usuario: (row.usuario||'').trim(), nombre: row.nombre };
+    medicoActivo = { usuario: (row.usuario||'').trim(), nombre: row.nombre, padron: row };
     sessionStorage.setItem('pami_portal_usuario', medicoActivo.usuario);
     document.getElementById('login-screen').style.display = 'none';
     document.getElementById('app').style.display = 'block';
@@ -361,9 +362,7 @@ function salir() {
 async function cargarPadronDesdeSupabase() {
   showLoading(true);
   try {
-    const { data: row } = await db.from('padrones')
-      .select('*').eq('medico_id', medicoActivo.id)
-      .order('created_at', { ascending: false }).limit(1).maybeSingle();
+    const row = medicoActivo.padron;   // ya vino en portal_padron()
     showLoading(false);
     if (!row || !row.filas || row.filas.length === 0) {
       document.getElementById('sin-datos').style.display = 'block';

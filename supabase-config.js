@@ -1,29 +1,76 @@
 // ─── SUPABASE CONFIG ──────────────────────────────────────────────────────────
-// Reemplazá estos valores con los de tu proyecto en https://supabase.com
-// Los encontrás en: Project Settings → API → Project URL y anon/public key
+// La clave "anon" es pública por diseño: lo que protege los datos son las reglas RLS
+// de facturas-api/setup_seguridad.sql (sin login de administrador no se lee nada).
 const SUPABASE_URL  = 'https://roexnasadpjwworicqmo.supabase.co';
 const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJvZXhuYXNhZHBqd3dvcmljcW1vIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI3NjEyNjQsImV4cCI6MjA5ODMzNzI2NH0.QWQu8g3uyicvi-V_bGu39HtjlzEjY_rlpmDO-yeTjHU';
-
-// Contraseña simple para que solo el estudio pueda acceder
-// Cambiala por algo que vos elijas
-const APP_PASSWORD = 'pami2024';
 
 // ─── CLIENTE ─────────────────────────────────────────────────────────────────
 const { createClient } = supabase;
 const db = createClient(SUPABASE_URL, SUPABASE_ANON);
 
-// ─── AUTH SIMPLE ─────────────────────────────────────────────────────────────
-function checkAuth() {
-  return sessionStorage.getItem('pami_auth') === APP_PASSWORD;
+// ─── LOGIN DEL ADMINISTRADOR ─────────────────────────────────────────────────
+// Cuentas: Supabase > Authentication > Users > Add user (mail + contraseña),
+// y después agregar ese mail a la tabla "admins" (ver setup_seguridad.sql).
+// La sesión se guarda en el navegador y se comparte entre las pestañas de la app.
+async function esAdmin() {
+  const { data, error } = await db.rpc('es_admin');
+  return !error && data === true;
 }
 
-function requireAuth() {
-  if (checkAuth()) return true;
-  const pwd = prompt('🔐 Ingresá la contraseña del estudio:');
-  if (pwd === APP_PASSWORD) {
-    sessionStorage.setItem('pami_auth', pwd);
-    return true;
-  }
-  alert('Contraseña incorrecta.');
-  return false;
+function requireLogin() {
+  return new Promise(async (resolve) => {
+    const { data: { session } } = await db.auth.getSession();
+    if (session && await esAdmin()) { agregarBotonSalir(); return resolve(session); }
+    if (session) await db.auth.signOut();
+
+    const ov = document.createElement('div');
+    ov.id = 'pami-login';
+    ov.innerHTML = `
+      <style>
+        #pami-login{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;
+          background:rgba(10,12,18,.92);font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+        #pami-login form{background:#1a1d27;color:#e8eaf0;border:1px solid #2e3245;border-radius:14px;padding:28px;
+          width:min(340px,90vw);display:flex;flex-direction:column;gap:12px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+        #pami-login h2{margin:0 0 4px;font-size:18px}
+        #pami-login p{margin:0;font-size:13px;color:#8b90a7}
+        #pami-login input{padding:10px 12px;border-radius:8px;border:1px solid #2e3245;background:#0f1117;color:#e8eaf0;font-size:14px}
+        #pami-login button{padding:10px;border:0;border-radius:8px;background:#4f8ef7;color:#fff;font-weight:600;font-size:14px;cursor:pointer}
+        #pami-login button:disabled{opacity:.6;cursor:wait}
+        #pami-login .err{color:#ff6b6b;font-size:13px;min-height:16px}
+      </style>
+      <form autocomplete="on">
+        <h2>🔐 PAMI · Ingreso</h2>
+        <p>Acceso solo para la administración.</p>
+        <input type="email" name="email" placeholder="Mail" required autocomplete="username">
+        <input type="password" name="password" placeholder="Contraseña" required autocomplete="current-password">
+        <div class="err"></div>
+        <button type="submit">Ingresar</button>
+      </form>`;
+    document.body.appendChild(ov);
+    const form = ov.querySelector('form'), err = ov.querySelector('.err'), btn = ov.querySelector('button');
+    form.email.focus();
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = ''; btn.disabled = true; btn.textContent = 'Verificando...';
+      const { data, error } = await db.auth.signInWithPassword({ email: form.email.value.trim(), password: form.password.value });
+      if (error) {
+        err.textContent = 'Mail o contraseña incorrectos.';
+      } else if (!(await esAdmin())) {
+        await db.auth.signOut();
+        err.textContent = 'Esta cuenta no tiene permiso de administrador.';
+      } else {
+        ov.remove(); agregarBotonSalir(); return resolve(data.session);
+      }
+      btn.disabled = false; btn.textContent = 'Ingresar';
+    });
+  });
+}
+
+function agregarBotonSalir() {
+  if (document.getElementById('pami-logout')) return;
+  const b = document.createElement('button');
+  b.id = 'pami-logout'; b.textContent = '⎋ Salir'; b.title = 'Cerrar sesión';
+  b.style.cssText = 'position:fixed;bottom:14px;left:14px;z-index:9999;padding:6px 12px;border-radius:8px;border:1px solid #2e3245;background:#1a1d27;color:#8b90a7;font-size:12px;cursor:pointer';
+  b.onclick = async () => { await db.auth.signOut(); location.reload(); };
+  document.body.appendChild(b);
 }

@@ -364,6 +364,7 @@ const SORTABLE_COLS = {0:'N° Beneficio',2:'Apellido y Nombre',4:'N° Documento'
 
 // ── INIT ──────────────────────────────────────────────────────────────────────
 window.addEventListener('DOMContentLoaded', async () => {
+  await requireLogin();
   // 1. Leer médico desde sessionStorage (puesto por usuarios_pami.html)
   const medicoRaw = sessionStorage.getItem('pami_medico_activo');
   if (medicoRaw) {
