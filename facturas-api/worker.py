@@ -26,7 +26,11 @@ def patch(tabla, filtros, cambios):
 
 
 def pendientes():
-    return get("facturas_cola", select="id,medico_id", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
+    try:
+        return get("facturas_cola", select="id,medico_id", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
+    except requests.HTTPError:        # la tabla todavía no existe (falta setup.sql): no frenar padrones ni mails
+        print("aviso: no se pudo leer facturas_cola (¿falta ejecutar setup.sql?)")
+        return []
 
 
 def mails_pendientes(campos="id"):
@@ -128,13 +132,12 @@ def main():
         print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| mails =", mails); return
 
     # pedidos que quedaron "procesando" hace más de 1 hora (corrida interrumpida)
-    patch("facturas_cola", {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
-          {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
-    try:
-        patch("padron_cola", {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
-              {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
-    except requests.HTTPError:
-        pass
+    for cola in ("facturas_cola", "padron_cola"):
+        try:
+            patch(cola, {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
+                  {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
+        except requests.HTTPError:    # tabla todavía no creada
+            pass
 
     procesar_mails()                # no necesita navegador
     procesar_padrones()

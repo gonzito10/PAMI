@@ -1,9 +1,9 @@
 name: Enviar facturas ARCA, actualizar y enviar padrones
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"      # cada 5 minutos (GitHub puede demorarlo unos minutos)
-  workflow_dispatch:            # también se puede lanzar a mano desde la pestaña Actions
+  # Sin cron: lo lanza Supabase apenas se crea un pedido (setup_disparo_inmediato.sql),
+  # o se lanza a mano desde la pestaña Actions > Run workflow.
+  workflow_dispatch:
 
 concurrency:
   group: facturas
