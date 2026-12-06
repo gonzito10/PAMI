@@ -4,6 +4,11 @@ on:
   # Sin cron: lo lanza Supabase apenas se crea un pedido (setup_disparo_inmediato.sql),
   # o se lanza a mano desde la pestaña Actions > Run workflow.
   workflow_dispatch:
+    inputs:
+      reintentar_padron:
+        description: "Reintentar el último pedido de padrón que falló"
+        type: boolean
+        default: false
 
 concurrency:
   group: facturas
@@ -23,6 +28,7 @@ jobs:
       SMTP_PORT: "587"
       SMTP_USER: ${{ secrets.SMTP_USER }}
       SMTP_PASS: ${{ secrets.SMTP_PASS }}
+      REINTENTAR_PADRON: ${{ inputs.reintentar_padron }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

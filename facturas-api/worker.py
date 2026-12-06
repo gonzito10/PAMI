@@ -146,7 +146,18 @@ def diagnostico():
         pass
 
 
+def reintentar_ultimo_padron():
+    """Opción "reintentar_padron" del Run workflow manual: vuelve a poner en cola el último pedido que falló."""
+    if os.environ.get("REINTENTAR_PADRON") != "true" or "--check" not in sys.argv:
+        return
+    ult = get("padron_cola", select="id,estado", order="creado.desc", limit=1)
+    if ult and ult[0]["estado"] == "error":
+        patch("padron_cola", {"id": "eq." + ult[0]["id"]}, {"estado": "pendiente", "detalle": None})
+        print("reintentando el último pedido de padrón")
+
+
 def main():
+    reintentar_ultimo_padron()
     if "--check" in sys.argv:
         diagnostico()
         fac, pad, mails = bool(pendientes()), bool(padrones_pendientes()), bool(mails_pendientes())

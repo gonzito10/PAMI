@@ -14,6 +14,21 @@ class CredencialesInvalidas(ValueError):
     pass
 
 
+def _describir(page):
+    """Para el log (público): solo rutas y textos de menú, sin parámetros ni datos personales."""
+    ruta = lambda u: re.sub(r"[?#].*$", "", u or "")
+    print("  diag página:", ruta(page.url), "| título:", page.title())
+    print("  diag frames:", [ruta(f.url) for f in page.frames])
+    for f in page.frames:
+        try:
+            hrefs = f.eval_on_selector_all("a[href]", "els => els.map(e => e.getAttribute('href'))")
+            print("  diag links en", ruta(f.url) or "(principal)", ":", sorted({ruta(h) for h in hrefs})[:60])
+            botones = f.eval_on_selector_all("input[type=submit],input[type=button],button", "els => els.map(e => e.id || e.name || '')")
+            print("  diag botones:", botones[:30])
+        except Exception as e:
+            print("  diag error:", type(e).__name__)
+
+
 def _click_exportacion(page):
     """Click en el link "Exportación Sistema Efectores". Devuelve su URL."""
     page.wait_for_timeout(1000)
@@ -21,6 +36,7 @@ def _click_exportacion(page):
     if not link.count():
         link = page.locator("a", has_text=re.compile("exportaci", re.I)).first
     if not link.count():
+        _describir(page)
         raise ValueError("No se encontró 'Exportación Sistema Efectores' en Efectores.")
     with page.expect_navigation():
         link.click()
