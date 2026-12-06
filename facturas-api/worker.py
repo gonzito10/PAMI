@@ -9,7 +9,11 @@ from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 import requests
 
-URL = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1"
+_crudo = os.environ["SUPABASE_URL"].strip()
+_base = re.match(r"https?://[^/\s]+", _crudo)
+URL = (_base.group(0) if _base else _crudo.rstrip("/")) + "/rest/v1"   # tolera que el secret traiga /rest/v1 u otra ruta
+if _base and _crudo.rstrip("/") != _base.group(0):
+    print("aviso: el secret SUPABASE_URL tiene texto de más después de .supabase.co (se ignora)")
 KEY = os.environ["SUPABASE_SERVICE_KEY"]
 H = {"apikey": KEY, "Authorization": "Bearer " + KEY, "Content-Type": "application/json", "Prefer": "return=representation"}
 MAX_POR_CORRIDA = 10
