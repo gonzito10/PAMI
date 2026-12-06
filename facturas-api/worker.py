@@ -9,7 +9,11 @@ from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 import requests
 
-URL = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1"
+_crudo = os.environ["SUPABASE_URL"].strip()
+_base = re.match(r"https?://[^/\s]+", _crudo)
+URL = (_base.group(0) if _base else _crudo.rstrip("/")) + "/rest/v1"   # tolera que el secret traiga /rest/v1 u otra ruta
+if _base and _crudo.rstrip("/") != _base.group(0):
+    print("aviso: el secret SUPABASE_URL tiene texto de más después de .supabase.co (se ignora)")
 KEY = os.environ["SUPABASE_SERVICE_KEY"]
 H = {"apikey": KEY, "Authorization": "Bearer " + KEY, "Content-Type": "application/json", "Prefer": "return=representation"}
 MAX_POR_CORRIDA = 10
@@ -25,7 +29,12 @@ def patch(tabla, filtros, cambios):
     r = requests.patch(f"{URL}/{tabla}", headers=H, params=filtros, json=cambios, timeout=30); r.raise_for_status(); return r.json()
 
 
+FACTURAS_ACTIVAS = os.environ.get("FACTURAS_ACTIVAS", "").lower() == "true"   # apagado hasta retomar ese sistema
+
+
 def pendientes():
+    if not FACTURAS_ACTIVAS:
+        return []
     try:
         return get("facturas_cola", select="id,medico_id", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
     except requests.HTTPError:        # la tabla todavía no existe (falta setup.sql): no frenar padrones ni mails
@@ -74,7 +83,7 @@ def procesar_padrones():
             cerrar("ok", "Padrón actualizado: %d afiliados." % len(filas))
             print("padron", p["id"], "ok")
         except ValueError as e:                      # errores esperados (clave incorrecta, sin archivo…)
-            cerrar("error", str(e)); print("padron", p["id"], "error controlado")
+            cerrar("error", str(e)); print("padron", p["id"], "error controlado:", e)
         except Exception as e:                       # no imprimir el detalle: puede contener datos sensibles
             cerrar("error", "Error inesperado. Reintentá más tarde."); print("padron", p["id"], "error:", type(e).__name__)
 
@@ -123,8 +132,34 @@ def procesar_mails():
             cerrar("error", "Error inesperado. Reintentá más tarde."); print("mail", p["id"], "error:", type(e).__name__)
 
 
+def diagnostico():
+    """Solo para el log: a qué proyecto de Supabase apunta y qué tablas encuentra (sin datos de nadie)."""
+    print("Supabase:", re.sub(r"^https?://([^.]+)\..*$", r"\1", os.environ["SUPABASE_URL"].strip()))
+    for t in ("padron_cola", "facturas_cola", "mails_cola", "padrones", "medicos"):
+        r = requests.get(f"{URL}/{t}", headers={**H, "Prefer": "count=exact"}, params={"select": "*", "limit": 0}, timeout=30)
+        total = (r.headers.get("Content-Range") or "").split("/")[-1]
+        print(f"  {t}: " + (f"ok ({total} filas)" if r.ok else f"ERROR {r.status_code}"))
+    try:
+        estados = get("padron_cola", select="estado,detalle,creado", order="creado.desc", limit=5)
+        print("  padron_cola últimos:", [(e["estado"], e["creado"][:16], e["detalle"]) for e in estados])
+    except requests.HTTPError:
+        pass
+
+
+def reintentar_ultimo_padron():
+    """Opción "reintentar_padron" del Run workflow manual: vuelve a poner en cola el último pedido que falló."""
+    if os.environ.get("REINTENTAR_PADRON") != "true" or "--check" not in sys.argv:
+        return
+    ult = get("padron_cola", select="id,estado", order="creado.desc", limit=1)
+    if ult and ult[0]["estado"] == "error":
+        patch("padron_cola", {"id": "eq." + ult[0]["id"]}, {"estado": "pendiente", "detalle": None})
+        print("reintentando el último pedido de padrón")
+
+
 def main():
+    reintentar_ultimo_padron()
     if "--check" in sys.argv:
+        diagnostico()
         fac, pad, mails = bool(pendientes()), bool(padrones_pendientes()), bool(mails_pendientes())
         nav, work = fac or pad, fac or pad or mails
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
