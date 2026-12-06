@@ -9,7 +9,8 @@
 --        - Repository access: Only select repositories > PAMI
 --        - Permissions > Repository permissions > Actions: Read and write   (ninguno más)
 --        - Expiration: la más larga que te deje (cuando vence, hay que repetir este paso)
---   2. Copiar el token (empieza con github_pat_) y pegarlo abajo en lugar de PEGAR-ACA-EL-TOKEN.
+--   2. Copiar el token (empieza con github_pat_) y pegarlo abajo en lugar de PEGAR-ACA-EL-TOKEN
+--      (aparece UNA sola vez, en la línea "tok text := ...").
 --   3. Supabase > SQL Editor > New query > pegar todo > Run.
 -- El token queda guardado cifrado en Supabase Vault; nadie lo ve desde la app.
 -- Se puede volver a ejecutar (por ejemplo, con un token nuevo).
@@ -19,11 +20,15 @@ create extension if not exists pg_net;
 
 -- Guardar (o reemplazar) el token en Vault
 do $$
+declare tok text := trim('PEGAR-ACA-EL-TOKEN');
 begin
+  if tok not like 'github_pat_%' and tok not like 'ghp_%' then
+    raise exception 'Falta pegar el token de GitHub (tiene que empezar con github_pat_)';
+  end if;
   if exists (select 1 from vault.secrets where name = 'github_token') then
-    perform vault.update_secret((select id from vault.secrets where name = 'github_token'), 'PEGAR-ACA-EL-TOKEN');
+    perform vault.update_secret((select id from vault.secrets where name = 'github_token'), tok);
   else
-    perform vault.create_secret('PEGAR-ACA-EL-TOKEN', 'github_token');
+    perform vault.create_secret(tok, 'github_token');
   end if;
 end $$;
 
@@ -33,7 +38,7 @@ language plpgsql security definer set search_path = public as $$
 declare tok text;
 begin
   select decrypted_secret into tok from vault.decrypted_secrets where name = 'github_token';
-  if tok is not null and tok <> 'PEGAR-ACA-EL-TOKEN' then
+  if tok like 'github_pat_%' or tok like 'ghp_%' then
     perform net.http_post(
       url     := 'https://api.github.com/repos/gonzito10/PAMI/actions/workflows/facturas.yml/dispatches',
       headers := jsonb_build_object(
@@ -61,3 +66,5 @@ end $$;
 -- Comprobación (opcional), después de tocar "Actualizar padrón":
 --   select status_code, content from net._http_response order by created desc limit 3;
 --   204 = GitHub aceptó el aviso. 401/403/404 = revisar el token y sus permisos.
+--   select left(decrypted_secret, 11) from vault.decrypted_secrets where name = 'github_token';
+--   tiene que decir github_pat_ (si dice PEGAR-ACA-, el token no se guardó).
