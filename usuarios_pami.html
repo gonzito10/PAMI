@@ -397,6 +397,8 @@ let sortDir = 1;
 
 // ─── INIT ────────────────────────────────────────────────────────────────────
 async function init() {
+  setSyncState('loading', 'Esperando ingreso...');
+  await requireLogin();
   setSyncState('loading', 'Conectando...');
   try {
     await loadData();

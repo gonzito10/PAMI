@@ -26,3 +26,13 @@ Abre el login de ARCA con el CUIT y la Clave AFIP del médico. Para que ingrese 
 1. Instalar la extensión **Tampermonkey** en el navegador.
 2. Abrir https://raw.githubusercontent.com/gonzito10/PAMI/main/herramientas/arca-autologin.user.js y tocar **Instalar**.
 Sin el script, el botón abre ARCA y copia la Clave AFIP al portapapeles para pegarla.
+
+## Seguridad: login del administrador (`setup_seguridad.sql`)
+Sin login no se puede leer ni modificar nada de la base. Solo entran los mails cargados en la tabla `admins`.
+1. **Supabase → Authentication → Users → Add user:** crear el usuario del administrador (mail + contraseña, tildar *Auto Confirm User*).
+2. Editar `facturas-api/setup_seguridad.sql`: poner ese mail en el `insert into admins`.
+3. **Supabase → SQL Editor:** ejecutar `setup_seguridad.sql`. Hacerlo justo antes o después de publicar esta versión de la app:
+   la versión vieja deja de ver datos apenas se ejecuta el SQL.
+4. Recomendado: **Authentication → Sign In / Providers →** desactivar *Allow new users to sign up*.
+5. El portal del padrón (`portal_padron.html`) sigue entrando con el usuario UP, pero solo puede ver el nombre y el padrón de ese médico.
+6. Como hasta ahora las claves de Efectores y AFIP eran legibles con la clave pública, conviene que los médicos las cambien.
