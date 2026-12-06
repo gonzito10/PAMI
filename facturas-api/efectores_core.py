@@ -56,6 +56,9 @@ def descargar(usuario, contrasena):
             # hora de Argentina: el login manda la fecha de la "PC" y Efectores la compara con la suya
             ctx = browser.new_context(timezone_id="America/Argentina/Buenos_Aires", locale="es-AR")
             page = ctx.new_page(); page.set_default_timeout(30_000)
+            def _dialogo(d):
+                print("  diálogo de Efectores:", re.sub(r"\s+", " ", d.message)[:200]); d.accept()
+            page.on("dialog", _dialogo)
 
             # 1. Login
             page.goto(LOGIN)
@@ -97,11 +100,21 @@ def descargar(usuario, contrasena):
             opciones = sel.locator("option")
             if opciones.count() < 2:
                 raise ValueError("Efectores no ofrece el período anterior para exportar.")
-            sel.select_option(index=1)
-            page.check("#f_salida_xls")
-            with page.expect_navigation():
-                page.click("#b_aceptar")
-            page.wait_for_load_state("networkidle")
+            # igual que la extensión: valores por JavaScript (no depende de que el control sea visible)
+            page.evaluate("""() => {
+                const s = document.querySelector('#c_periodo');
+                s.value = s.options[1].value; s.dispatchEvent(new Event('change', {bubbles: true}));
+                const r = document.querySelector('#f_salida_xls');
+                r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true}));
+            }""")
+            page.wait_for_timeout(800)
+            paso[0] = "aceptar"; print("  paso:", paso[0])
+            try:
+                with page.expect_navigation(timeout=45_000):
+                    page.evaluate("() => document.querySelector('#b_aceptar').click()")
+                page.wait_for_load_state("networkidle")
+            except PWTimeout:
+                print("  aceptar: la página no navegó, se sigue al panel")
 
             paso[0] = "buscar"; print("  paso:", paso[0])
             # 5. Volver al panel, esperar que se genere y BUSCAR (reintenta hasta ~2 minutos)
