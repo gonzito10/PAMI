@@ -123,8 +123,23 @@ def procesar_mails():
             cerrar("error", "Error inesperado. Reintentá más tarde."); print("mail", p["id"], "error:", type(e).__name__)
 
 
+def diagnostico():
+    """Solo para el log: a qué proyecto de Supabase apunta y qué tablas encuentra (sin datos de nadie)."""
+    print("Supabase:", re.sub(r"^https?://([^.]+)\..*$", r"\1", os.environ["SUPABASE_URL"].strip()))
+    for t in ("padron_cola", "facturas_cola", "mails_cola", "padrones", "medicos"):
+        r = requests.get(f"{URL}/{t}", headers={**H, "Prefer": "count=exact"}, params={"select": "*", "limit": 0}, timeout=30)
+        total = (r.headers.get("Content-Range") or "").split("/")[-1]
+        print(f"  {t}: " + (f"ok ({total} filas)" if r.ok else f"ERROR {r.status_code}"))
+    try:
+        estados = get("padron_cola", select="estado,creado", order="creado.desc", limit=5)
+        print("  padron_cola últimos:", [(e["estado"], e["creado"][:16]) for e in estados])
+    except requests.HTTPError:
+        pass
+
+
 def main():
     if "--check" in sys.argv:
+        diagnostico()
         fac, pad, mails = bool(pendientes()), bool(padrones_pendientes()), bool(mails_pendientes())
         nav, work = fac or pad, fac or pad or mails
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
