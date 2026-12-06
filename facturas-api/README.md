@@ -1,7 +1,7 @@
 # Envío de facturas ARCA por mail (GitHub Actions + Supabase)
 
 No hay servidor. El botón 🧾 de la app inserta un pedido en la tabla `facturas_cola` de Supabase.
-Apenas se crea el pedido, Supabase lanza un workflow de GitHub (`.github/workflows/facturas.yml`) busca pedidos pendientes, entra a
+Apenas se crea el pedido, Supabase lanza un workflow de GitHub (`.github/workflows/facturas.yml`) que busca pedidos pendientes, entra a
 ARCA con el CUIT y la clave del médico, baja su última factura emitida y se la envía por mail.
 Si no hay pedidos, termina en segundos y no instala nada.
 
