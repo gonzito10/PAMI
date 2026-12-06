@@ -130,6 +130,12 @@
   /* estado del último envío */
   .fac-estado { display: block; font-size: 11px; margin-top: 3px; font-family: var(--mono); color: var(--text-muted); }
   .fac-estado.ok { color: var(--green); }
+  .fac-estado.err { color: var(--danger); }
+  .lote-opc { display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; background: var(--bg); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin-bottom:16px; font-size:13px; }
+  .lote-opc label { display:flex; align-items:center; gap:7px; cursor:pointer; }
+  .lote-opc .sub { display:flex; gap:14px; padding-left:22px; flex-basis:100%; }
+  .lote-opc .sub.off { opacity:.4; pointer-events:none; }
+  .lote-prog { font-size:13px; margin-right:auto; color: var(--text-dim); }
   /* tabla: encabezado fijo y detalle visual */
   tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   /* tema claro */
@@ -267,6 +273,8 @@
 <!-- BARRA MASIVA -->
 <div class="bulk-bar" id="bulkBar">
   <span><b id="bulkN">0</b> seleccionados</span>
+  <button class="btn btn-primary" onclick="abrirLote('actualizar')">🔄 Actualizar padrones</button>
+  <button class="btn btn-primary" onclick="abrirLote('enviar')">✉ Enviar padrones</button>
   <button class="btn btn-success" onclick="abrirMasivo()">🧾 Enviar facturas</button>
   <button class="btn btn-ghost" onclick="selTodos(false)">Limpiar</button>
 </div>
@@ -277,6 +285,15 @@
     <button class="modal-close" onclick="cerrarFactura()">✕</button>
     <div class="modal-title"><span>🧾</span> Enviar última factura</div>
     <div id="facturaBody"></div>
+  </div>
+</div>
+
+<!-- PADRONES EN LOTE -->
+<div class="modal-overlay" id="loteModal">
+  <div class="modal" style="max-width:520px">
+    <button class="modal-close" onclick="closeModal('loteModal')">✕</button>
+    <div class="modal-title" id="loteTitulo"></div>
+    <div id="loteBody"></div>
   </div>
 </div>
 
@@ -434,6 +451,35 @@ async function cargarCola() {
     colaPorMedico = {};
     (c || []).forEach(x => { if (!colaPorMedico[x.medico_id]) colaPorMedico[x.medico_id] = x; });
   } catch(e) { colaPorMedico = {}; }
+  await cargarPadrones();
+}
+
+// Estado de los padrones: fecha del último padrón guardado y último pedido de actualización / mail de cada médico
+let padronPorMedico = {}, padColaPorMedico = {}, mailColaPorMedico = {};
+async function cargarPadrones() {
+  const ultimo = (filas) => { const m = {}; (filas || []).forEach(x => { const k = String(x.medico_id); if (!m[k]) m[k] = x; }); return m; };
+  const [pad, pc, mc] = await Promise.all([
+    db.from('padrones').select('medico_id,updated_at').order('updated_at', { ascending: false }),
+    db.from('padron_cola').select('medico_id,estado,detalle,creado,procesado').order('creado', { ascending: false }).limit(1000),
+    db.from('mails_cola').select('medico_id,estado,detalle,creado,procesado').order('creado', { ascending: false }).limit(1000),
+  ]);
+  padronPorMedico = pad.error ? {} : ultimo(pad.data);
+  padColaPorMedico = pc.error ? {} : ultimo(pc.data);
+  mailColaPorMedico = mc.error ? {} : ultimo(mc.data);
+  seguirLote();
+}
+const enCurso = (c) => c && (c.estado === 'pendiente' || c.estado === 'procesando');
+const fechaCorta = (d) => new Date(d).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' });
+const esteMes = (d) => { if (!d) return false; const x = new Date(d), h = new Date(); return x.getMonth() === h.getMonth() && x.getFullYear() === h.getFullYear(); };
+function mailEnviadoAt(r) { const c = mailColaPorMedico[String(r.id)]; return c && c.estado === 'ok' ? (c.procesado || c.creado) : null; }
+
+// Mientras haya padrones o mails en cola, refrescar el estado cada 20 segundos
+let timerLote = null;
+function seguirLote() {
+  clearTimeout(timerLote);
+  const hay = Object.values(padColaPorMedico).some(enCurso) || Object.values(mailColaPorMedico).some(enCurso);
+  if (hay) timerLote = setTimeout(async () => { await cargarCola(); render(); }, 20000);
+  actualizarProgresoLote();
 }
 
 // ─── RENDER ──────────────────────────────────────────────────────────────────
@@ -463,7 +509,7 @@ function render(query) {
       tr.innerHTML = `
         <td class="chk-col"><input type="checkbox" class="chk" ${seleccion.has(String(r.id))?'checked':''} onchange="selUno('${r.id}', this.checked)"></td>
         <td class="row-num">${vi+1}</td>
-        <td class="td-name"><span class="nombre-link" title="Ver todos los datos" onclick="abrirDetalleMedico('${r.id}')">${hl(r.nombre||'', q)}</span>${estadoFactura(r)}</td>
+        <td class="td-name"><span class="nombre-link" title="Ver todos los datos" onclick="abrirDetalleMedico('${r.id}')">${hl(r.nombre||'', q)}</span>${estadoFactura(r)}${estadoPadron(r)}</td>
         <td class="td-mono">
           <div class="cell-copyable">
             <span>${hl((r.usuario||'').trim(), q)}</span>
@@ -625,6 +671,8 @@ const FILTROS = {
   sincuit:    { label: 'Sin CUIT',                  fn: r => !cuitDe(r) },
   incompleto: { label: 'Datos incompletos',         fn: r => !!facturaFaltante(r) },
   sinfactura: { label: 'Sin factura este mes',      fn: r => { if (!r.factura_enviada_at) return true; const d = new Date(r.factura_enviada_at), h = new Date(); return d.getMonth() !== h.getMonth() || d.getFullYear() !== h.getFullYear(); } },
+  padronviejo:{ label: 'Padrón sin actualizar este mes', fn: r => !esteMes((padronPorMedico[String(r.id)] || {}).updated_at) },
+  padronsinenviar:{ label: 'Padrón sin enviar este mes', fn: r => !esteMes(mailEnviadoAt(r)) },
 };
 function filtroOk(r) { return FILTROS[filtroActivo].fn(r); }
 function setFiltro(k) { filtroActivo = k; render(); }
@@ -710,6 +758,107 @@ function estadoFactura(r) {
     return `<span class="fac-estado" style="color:var(--danger)" title="${escHtml(c.detalle||'')}">✖ Falló el último envío</span>`;
   if (env) return `<span class="fac-estado ok">✔ Factura enviada ${env.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'})}</span>`;
   return '';
+}
+
+// ─── PADRONES EN LOTE ─────────────────────────────────────────────────────
+// "Actualizar padrones": un pedido por médico en padron_cola; GitHub Actions entra a Efectores de a uno.
+// "Enviar padrones": un pedido por médico en mails_cola (tipo padron_servidor); el servidor arma el Excel/PDF
+// con el padrón guardado y lo manda al mail del médico. Se puede cerrar la página: el estado queda bajo cada nombre.
+function estadoPadron(r) {
+  const k = String(r.id), pc = padColaPorMedico[k], mc = mailColaPorMedico[k], pad = padronPorMedico[k];
+  const partes = [];
+  if (enCurso(pc)) partes.push(`<span class="fac-estado">${pc.estado === 'procesando' ? '🔄 Actualizando padrón…' : '⏳ Padrón en cola…'}</span>`);
+  else if (pc && pc.estado === 'error' && (!pad || new Date(pc.creado) > new Date(pad.updated_at)))
+    partes.push(`<span class="fac-estado err" title="${escHtml(pc.detalle||'')}">✖ Padrón: ${escHtml(pc.detalle||'falló')}</span>`);
+  else if (pad) partes.push(`<span class="fac-estado ok">✔ Padrón ${fechaCorta(pad.updated_at)}</span>`);
+  if (enCurso(mc)) partes.push(`<span class="fac-estado">✉ Mail del padrón en cola…</span>`);
+  else if (mc && mc.estado === 'error') partes.push(`<span class="fac-estado err" title="${escHtml(mc.detalle||'')}">✖ Mail: ${escHtml(mc.detalle||'falló')}</span>`);
+  else if (mc && mc.estado === 'ok') partes.push(`<span class="fac-estado ok">✉ Padrón enviado ${fechaCorta(mc.procesado || mc.creado)}</span>`);
+  return partes.join('');
+}
+
+function faltaParaActualizar(r) {
+  const f = [];
+  if (!(r.usuario||'').trim()) f.push('usuario de Efectores');
+  if (!r.contrasena) f.push('contraseña de Efectores');
+  return f.join(', ');
+}
+function faltaParaEnviar(r) {
+  if (!(r.mail||'').includes('@')) return 'falta mail';
+  if (!padronPorMedico[String(r.id)]) return 'sin padrón cargado';
+  return '';
+}
+
+let loteActual = null;   // { tipo, ids } de la última tanda, para mostrar el avance en el recuadro
+function abrirLote(tipo) {
+  const sel = data.filter(r => seleccion.has(String(r.id)));
+  const act = tipo === 'actualizar';
+  const motivo = r => act ? (enCurso(padColaPorMedico[String(r.id)]) ? 'ya está en cola' : (faltaParaActualizar(r) ? 'falta ' + faltaParaActualizar(r) : ''))
+                          : (enCurso(mailColaPorMedico[String(r.id)]) ? 'ya está en cola' : faltaParaEnviar(r));
+  const ok = sel.filter(r => !motivo(r)), mal = sel.filter(r => motivo(r));
+  const min = Math.max(1, Math.round(ok.length * (act ? 1 : 0.2)));
+  document.getElementById('loteTitulo').innerHTML = act ? '<span>🔄</span> Actualizar padrones' : '<span>✉</span> Enviar padrones por mail';
+  document.getElementById('loteBody').innerHTML = `
+    <div class="confirm-text" style="margin-bottom:16px">${act
+      ? `Se baja el padrón de Efectores de cada médico, de a uno (cerca de 1 minuto por médico: unos ${min} min en total).`
+      : `A cada médico le llega a su mail el padrón que está guardado en el sistema.`} Podés cerrar la página: el avance queda debajo de cada nombre.</div>
+    <div class="lote-opc">
+      ${act ? `<label><input type="checkbox" id="loteMail" onchange="document.getElementById('loteFmt').classList.toggle('off', !this.checked)"> Enviar por mail a cada médico al terminar</label>` : ''}
+      <div class="sub ${act ? 'off' : ''}" id="loteFmt" style="${act ? '' : 'padding-left:0'}">
+        <label><input type="checkbox" id="loteXls" checked> 📊 Excel</label>
+        <label><input type="checkbox" id="lotePdf" checked> 📄 PDF</label>
+      </div>
+    </div>
+    <div class="bulk-list">
+      ${ok.map(r => `<div class="bulk-item"><span>${escHtml(r.nombre||'')}</span><span class="st">${act ? escHtml((r.usuario||'').trim()) : escHtml((r.mail||'').trim())}</span></div>`).join('')}
+      ${mal.map(r => `<div class="bulk-item"><span>${escHtml(r.nombre||'')}</span><span class="st err">omitido · ${escHtml(motivo(r))}</span></div>`).join('')}
+    </div>
+    <div class="modal-footer" style="margin-top:0" id="loteFooter">
+      <button class="btn btn-ghost" onclick="closeModal('loteModal')">Cancelar</button>
+      <button class="btn btn-success" ${ok.length?'':'disabled'} onclick='encolarLote("${tipo}", ${JSON.stringify(ok.map(r=>String(r.id)))})'>${act ? '🔄' : '✉'} Poner ${ok.length} en cola</button>
+    </div>`;
+  openModal('loteModal');
+}
+
+async function encolarLote(tipo, ids) {
+  const foot = document.getElementById('loteFooter');
+  const xls = document.getElementById('loteXls').checked, pdf = document.getElementById('lotePdf').checked;
+  const conMail = tipo === 'enviar' || document.getElementById('loteMail').checked;
+  if (conMail && !xls && !pdf) { showToast('warn','⚠️','Elegí al menos un archivo: Excel o PDF'); return; }
+  const formatos = [xls && 'xls', pdf && 'pdf'].filter(Boolean).join(',');
+  const porId = Object.fromEntries(data.map(r => [String(r.id), r]));
+  let filas, tabla;
+  if (tipo === 'actualizar') {
+    tabla = 'padron_cola';
+    filas = ids.map(id => conMail && (porId[id].mail||'').includes('@')
+      ? { medico_id: id, estado: 'pendiente', enviar_mail: true, formatos }
+      : { medico_id: id, estado: 'pendiente' });
+  } else {
+    tabla = 'mails_cola';
+    filas = ids.map(id => ({ medico_id: id, tipo: 'padron_servidor', formatos, estado: 'pendiente' }));
+  }
+  foot.innerHTML = '<span class="lote-prog">⏳ Poniendo en cola…</span>';
+  const { error } = await db.from(tabla).insert(filas);
+  if (error) {
+    const msg = /enviar_mail|formatos|column/i.test(error.message) ? 'Falta ejecutar facturas-api/setup_lote.sql en Supabase.' : 'No se pudo poner en cola: ' + error.message;
+    foot.innerHTML = `<span class="lote-prog" style="color:var(--danger)">${escHtml(msg)}</span><button class="btn btn-ghost" onclick="closeModal('loteModal')">Cerrar</button>`;
+    return;
+  }
+  loteActual = { tipo, ids };
+  seleccion.clear();
+  foot.innerHTML = `<span class="lote-prog" id="loteProg">✔ ${ids.length} en cola</span><button class="btn btn-ghost" onclick="closeModal('loteModal')">Cerrar</button>`;
+  await cargarCola(); render();
+}
+
+// Avance de la última tanda ("Listos 12 de 30 · 1 con error")
+function actualizarProgresoLote() {
+  const el = document.getElementById('loteProg');
+  if (!el || !loteActual) return;
+  const cola = loteActual.tipo === 'actualizar' ? padColaPorMedico : mailColaPorMedico;
+  let listos = 0, errores = 0;
+  loteActual.ids.forEach(id => { const c = cola[id]; if (c && c.estado === 'ok') listos++; else if (c && c.estado === 'error') errores++; });
+  const total = loteActual.ids.length, fin = listos + errores === total;
+  el.innerHTML = `${fin ? '✅ Terminado' : '<span class="spinner" style="width:14px;height:14px;border-width:2px;display:inline-block;vertical-align:-2px"></span> En curso'} · listos ${listos} de ${total}${errores ? ` · <span style="color:var(--danger)">${errores} con error</span>` : ''}`;
 }
 
 // menú "⋯"
