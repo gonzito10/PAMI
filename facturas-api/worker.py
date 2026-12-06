@@ -109,7 +109,7 @@ def procesar_mails():
             if not adj: cerrar("error", "No hay archivos adjuntos."); continue
 
             msg = EmailMessage()
-            msg["From"] = os.environ["SMTP_USER"]; msg["To"] = m["mail"].strip()
+            msg["From"] = os.environ["SMTP_USER"].strip(); msg["To"] = m["mail"].strip()
             msg["Subject"] = "Padrón de Afiliados PAMI · %s · %s" % (m["nombre"], ahora().astimezone(timezone(timedelta(hours=-3))).strftime("%d/%m/%Y"))
             msg.set_content("Estimado/a %s,\n\nAdjunto el padrón de afiliados PAMI actualizado.\n\nSaludos." % m["nombre"])
             total = 0
@@ -123,13 +123,36 @@ def procesar_mails():
                 msg.add_attachment(datos, maintype="application", subtype=sub, filename=nombre)
             if not total: cerrar("error", "Sin adjuntos válidos (.xls o .pdf)."); continue
 
-            with smtplib.SMTP(os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT", 587))) as s:
-                s.starttls(); s.login(os.environ["SMTP_USER"], os.environ["SMTP_PASS"]); s.send_message(msg)
+            with smtp_conectar() as s:
+                s.send_message(msg)
             cerrar("ok", "Padrón enviado a " + m["mail"].strip()); print("mail", p["id"], "ok")
+        except smtplib.SMTPAuthenticationError:
+            cerrar("error", "Gmail rechazó el usuario o la contraseña de aplicación (secrets SMTP_USER / SMTP_PASS).")
+            print("mail", p["id"], "error: Gmail rechazó el login")
+        except (smtplib.SMTPException, OSError) as e:
+            cerrar("error", "No se pudo conectar con Gmail (%s). Reintentá más tarde." % type(e).__name__)
+            print("mail", p["id"], "error SMTP:", type(e).__name__, str(e)[:150])
         except ValueError as e:
             cerrar("error", str(e)); print("mail", p["id"], "error controlado")
         except Exception as e:
             cerrar("error", "Error inesperado. Reintentá más tarde."); print("mail", p["id"], "error:", type(e).__name__)
+
+
+def smtp_conectar():
+    host, port = os.environ.get("SMTP_HOST", ""), int(os.environ.get("SMTP_PORT") or 587)
+    user, pw = os.environ.get("SMTP_USER", "").strip(), os.environ.get("SMTP_PASS", "").replace(" ", "").strip()
+    s = smtplib.SMTP(host, port, timeout=30)
+    s.starttls(); s.login(user, pw)
+    return s
+
+
+def diagnostico_smtp():
+    user, pw = os.environ.get("SMTP_USER", "").strip(), os.environ.get("SMTP_PASS", "").strip()
+    print("  SMTP_USER cargado:", bool(user), "| tiene @:", "@" in user, "| SMTP_PASS cargado:", bool(pw), "| largo sin espacios:", len(pw.replace(" ", "")))
+    try:
+        smtp_conectar().quit(); print("  SMTP: login en Gmail OK")
+    except Exception as e:
+        print("  SMTP: falló", type(e).__name__, str(e)[:150])
 
 
 def diagnostico():
@@ -160,6 +183,8 @@ def main():
     reintentar_ultimo_padron()
     if "--check" in sys.argv:
         diagnostico()
+        if os.environ.get("PROBAR_MAIL") == "true":
+            diagnostico_smtp()
         fac, pad, mails = bool(pendientes()), bool(padrones_pendientes()), bool(mails_pendientes())
         nav, work = fac or pad, fac or pad or mails
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
