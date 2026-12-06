@@ -1,7 +1,7 @@
 # Envío de facturas ARCA por mail (GitHub Actions + Supabase)
 
 No hay servidor. El botón 🧾 de la app inserta un pedido en la tabla `facturas_cola` de Supabase.
-Cada 5 minutos un workflow de GitHub (`.github/workflows/facturas.yml`) busca pedidos pendientes, entra a
+Apenas se crea el pedido, Supabase lanza un workflow de GitHub (`.github/workflows/facturas.yml`) busca pedidos pendientes, entra a
 ARCA con el CUIT y la clave del médico, baja su última factura emitida y se la envía por mail.
 Si no hay pedidos, termina en segundos y no instala nada.
 
@@ -42,8 +42,8 @@ El botón **🔄 Actualizar padrón** ya no usa la extensión de Chrome ni abre 
 tabla `padron_cola` y el mismo workflow de GitHub Actions entra a Efectores sin ventana (headless), baja el padrón
 del período anterior en Excel, lo lee y lo guarda en la tabla `padrones`. La página muestra el resultado sola.
 1. **Supabase → SQL Editor:** ejecutar `facturas-api/setup_padron_cola.sql` (después de `setup_seguridad.sql`).
-2. **Muy recomendado:** `facturas-api/setup_disparo_inmediato.sql` (las instrucciones están adentro). Hace que el workflow
-   arranque apenas se toca el botón. Sin esto depende del cron de GitHub, que puede tardar horas.
+2. **Obligatorio:** `facturas-api/setup_disparo_inmediato.sql` (las instrucciones están adentro). Hace que el workflow
+   arranque apenas se toca el botón (el workflow ya no tiene cron).
 3. Usa los mismos secrets que las facturas. La extensión "PAMI Padrón Downloader" se puede desinstalar.
 - Demora típica con disparo inmediato: 2 a 3 minutos. Se puede cerrar la página; al volver a abrir el padrón sigue esperando el pedido.
 - Si Efectores rechaza la contraseña, el pedido termina con error y **no reintenta** (para no bloquear la cuenta).
