@@ -9,6 +9,10 @@ on:
         description: "Reintentar el último pedido de padrón que falló"
         type: boolean
         default: false
+      probar_mail:
+        description: "Probar el login de Gmail (sin enviar nada)"
+        type: boolean
+        default: false
 
 concurrency:
   group: facturas
@@ -29,6 +33,7 @@ jobs:
       SMTP_USER: ${{ secrets.SMTP_USER }}
       SMTP_PASS: ${{ secrets.SMTP_PASS }}
       REINTENTAR_PADRON: ${{ inputs.reintentar_padron }}
+      PROBAR_MAIL: ${{ inputs.probar_mail }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
