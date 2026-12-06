@@ -16,7 +16,7 @@ class CredencialesInvalidas(ValueError):
 
 
 def _ruta(u):
-    return re.sub(r"[?#].*$", "", u or "")
+    return re.sub(r"[;?#].*$", "", u or "")
 
 
 def _describir(page, cuit=""):
