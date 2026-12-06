@@ -29,7 +29,12 @@ def patch(tabla, filtros, cambios):
     r = requests.patch(f"{URL}/{tabla}", headers=H, params=filtros, json=cambios, timeout=30); r.raise_for_status(); return r.json()
 
 
+FACTURAS_ACTIVAS = os.environ.get("FACTURAS_ACTIVAS", "").lower() == "true"   # apagado hasta retomar ese sistema
+
+
 def pendientes():
+    if not FACTURAS_ACTIVAS:
+        return []
     try:
         return get("facturas_cola", select="id,medico_id", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
     except requests.HTTPError:        # la tabla todavía no existe (falta setup.sql): no frenar padrones ni mails
@@ -78,7 +83,7 @@ def procesar_padrones():
             cerrar("ok", "Padrón actualizado: %d afiliados." % len(filas))
             print("padron", p["id"], "ok")
         except ValueError as e:                      # errores esperados (clave incorrecta, sin archivo…)
-            cerrar("error", str(e)); print("padron", p["id"], "error controlado")
+            cerrar("error", str(e)); print("padron", p["id"], "error controlado:", e)
         except Exception as e:                       # no imprimir el detalle: puede contener datos sensibles
             cerrar("error", "Error inesperado. Reintentá más tarde."); print("padron", p["id"], "error:", type(e).__name__)
 
@@ -135,8 +140,8 @@ def diagnostico():
         total = (r.headers.get("Content-Range") or "").split("/")[-1]
         print(f"  {t}: " + (f"ok ({total} filas)" if r.ok else f"ERROR {r.status_code}"))
     try:
-        estados = get("padron_cola", select="estado,creado", order="creado.desc", limit=5)
-        print("  padron_cola últimos:", [(e["estado"], e["creado"][:16]) for e in estados])
+        estados = get("padron_cola", select="estado,detalle,creado", order="creado.desc", limit=5)
+        print("  padron_cola últimos:", [(e["estado"], e["creado"][:16], e["detalle"]) for e in estados])
     except requests.HTTPError:
         pass
 
