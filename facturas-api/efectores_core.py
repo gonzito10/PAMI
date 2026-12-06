@@ -30,7 +30,7 @@ def _describir(page):
 
 
 def _click_exportacion(page):
-    """Click en el link "Exportación Sistema Efectores". Devuelve su URL."""
+    """Abre "Exportación Sistema Efectores". El link está en un menú desplegable oculto: se navega a su URL."""
     page.wait_for_timeout(1000)
     link = page.locator("a[href*='export_padron_panel.php']").first
     if not link.count():
@@ -38,8 +38,9 @@ def _click_exportacion(page):
     if not link.count():
         _describir(page)
         raise ValueError("No se encontró 'Exportación Sistema Efectores' en Efectores.")
-    with page.expect_navigation():
-        link.click()
+    url = link.evaluate("a => a.href")          # absoluta, con sus parámetros (from_menu)
+    page.goto(url)
+    page.wait_for_load_state("networkidle")
     return page.url
 
 
