@@ -1,0 +1,164 @@
+"""Descarga el padrón de afiliados de un médico desde Efectores PAMI (sin ventana) y lo convierte en filas.
+Mismos pasos que hacía la extensión de Chrome: login → Exportación → NUEVO → período anterior + Excel →
+ACEPTAR → BUSCAR → descargar el primer archivo. Las credenciales se usan solo en memoria."""
+import re
+from html.parser import HTMLParser
+from xml.etree import ElementTree as ET
+
+BASE = "https://efectores.pami.org.ar"
+LOGIN = BASE + "/pami_efectores/login.php"
+MOSTRAR_FILE = BASE + "/pami_nc/MovimientosAfiliados/mostrarFile.php"
+
+
+class CredencialesInvalidas(ValueError):
+    pass
+
+
+def _click_exportacion(page):
+    """Click en el link "Exportación Sistema Efectores". Devuelve su URL."""
+    page.wait_for_timeout(1000)
+    link = page.locator("a[href*='export_padron_panel.php']").first
+    if not link.count():
+        link = page.locator("a", has_text=re.compile("exportaci", re.I)).first
+    if not link.count():
+        raise ValueError("No se encontró 'Exportación Sistema Efectores' en Efectores.")
+    with page.expect_navigation():
+        link.click()
+    return page.url
+
+
+def descargar(usuario, contrasena):
+    """Devuelve (nombre_archivo, bytes) del padrón del período anterior."""
+    from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            ctx = browser.new_context()
+            page = ctx.new_page(); page.set_default_timeout(30_000)
+
+            # 1. Login
+            page.goto(LOGIN)
+            page.fill("#c_usuario", usuario)
+            page.fill("#password", contrasena)
+            try:
+                with page.expect_navigation():
+                    page.click("#ingresar")
+                page.wait_for_load_state("networkidle")
+            except PWTimeout:
+                pass
+            if "login.php" in page.url:
+                # no reintentar: Efectores puede bloquear la cuenta
+                raise CredencialesInvalidas("Usuario o contraseña de Efectores incorrectos. Verificalos antes de reintentar.")
+
+            # 2. Exportación → 3. NUEVO
+            panel = _click_exportacion(page)
+            with page.expect_navigation():
+                page.click("#b_nuevo")
+
+            # 4. Período anterior (2ª opción) + Excel + ACEPTAR
+            sel = page.locator("#c_periodo")
+            opciones = sel.locator("option")
+            if opciones.count() < 2:
+                raise ValueError("Efectores no ofrece el período anterior para exportar.")
+            sel.select_option(index=1)
+            page.check("#f_salida_xls")
+            with page.expect_navigation():
+                page.click("#b_aceptar")
+            page.wait_for_load_state("networkidle")
+
+            # 5. Volver al panel, esperar que se genere y BUSCAR (reintenta hasta ~2 minutos)
+            ruta = None
+            for intento in range(6):
+                page.wait_for_timeout(10_000 if intento == 0 else 20_000)
+                if "export_padron_panel.php" not in page.url:
+                    page.goto(panel)
+                page.click("#b_buscar")
+                try:
+                    link = page.wait_for_selector("a.underline[onclick*='descargarFile']", timeout=15_000)
+                except PWTimeout:
+                    continue
+                m = re.search(r"descargarFile\(['\"]([^'\"]+)['\"]\)", link.get_attribute("onclick") or "")
+                if m:
+                    ruta = m.group(1); break
+            if not ruta:
+                raise ValueError("Efectores no generó el archivo del padrón. Reintentá más tarde.")
+
+            # 6. Descargar (misma sesión)
+            r = ctx.request.post(MOSTRAR_FILE, multipart={"fdf_path": ruta}, timeout=60_000)
+            datos = r.body()
+            if not r.ok or len(datos) < 50 or b'id="c_usuario"' in datos:
+                raise ValueError("No se pudo descargar el archivo del padrón desde Efectores.")
+            return ruta.split("/")[-1], datos
+        finally:
+            browser.close()
+
+
+# ── Lectura del Excel (mismo criterio que padron_pami.html: sin encabezado, sin filas vacías) ──
+
+class _Tabla(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.filas = []; self._fila = None; self._celda = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr": self._fila = []
+        elif tag in ("td", "th") and self._fila is not None: self._celda = []
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._celda is not None:
+            self._fila.append(re.sub(r"\s+", " ", "".join(self._celda)).strip()); self._celda = None
+        elif tag == "tr" and self._fila is not None:
+            self.filas.append(self._fila); self._fila = None
+
+    def handle_data(self, data):
+        if self._celda is not None: self._celda.append(data)
+
+
+def _xml_spreadsheet(texto):
+    texto = re.sub(r"<\?xml[^>]*\?>", "", texto, count=1)       # ya decodificado: sacar la declaración
+    raiz = ET.fromstring(texto)
+    filas = []
+    for row in raiz.iter():
+        if not row.tag.endswith("}Row") and row.tag != "Row": continue
+        celdas = []
+        for c in row:
+            if not (c.tag.endswith("}Cell") or c.tag == "Cell"): continue
+            d = next((x for x in c if x.tag.endswith("}Data") or x.tag == "Data"), None)
+            celdas.append("".join(d.itertext()).strip() if d is not None else "")
+        filas.append(celdas)
+    return filas
+
+
+def _xls_binario(datos):
+    import xlrd
+    hoja = xlrd.open_workbook(file_contents=datos).sheet_by_index(0)
+    filas = []
+    for i in range(hoja.nrows):
+        fila = []
+        for c in hoja.row(i):
+            v = c.value
+            if c.ctype == xlrd.XL_CELL_NUMBER and float(v).is_integer(): v = int(v)
+            elif c.ctype == xlrd.XL_CELL_DATE: v = xlrd.xldate_as_datetime(v, hoja.book.datemode).strftime("%d/%m/%Y")
+            fila.append(str(v).strip())
+        filas.append(fila)
+    return filas
+
+
+def leer_filas(datos: bytes):
+    texto = datos.decode("iso-8859-1")
+    if "<Workbook" in texto or ("<?xml" in texto and "<Row" in texto):
+        filas = _xml_spreadsheet(texto)
+    elif "<table" in texto.lower():
+        t = _Tabla(); t.feed(texto); filas = t.filas
+    else:
+        filas = _xls_binario(datos)
+    return [f for f in filas[1:] if any(c != "" for c in f)]
+
+
+def obtener_padron(usuario, contrasena):
+    """Devuelve (nombre_sin_extension, filas)."""
+    nombre, datos = descargar(usuario, contrasena)
+    filas = leer_filas(datos)
+    if not filas:
+        raise ValueError("El archivo del padrón vino vacío.")
+    return re.sub(r"\.[^.]+$", "", nombre), filas
