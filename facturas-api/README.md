@@ -48,3 +48,14 @@ del período anterior en Excel, lo lee y lo guarda en la tabla `padrones`. La p�
 - Demora típica con disparo inmediato: 2 a 3 minutos. Se puede cerrar la página; al volver a abrir el padrón sigue esperando el pedido.
 - Si Efectores rechaza la contraseña, el pedido termina con error y **no reintenta** (para no bloquear la cuenta).
 - La carga manual (📂 Importar Excel o arrastrar el archivo) sigue funcionando igual.
+
+## Padrones en lote (`setup_lote.sql`)
+En **Gestión de Usuarios**, al tildar médicos aparecen en la barra de abajo **🔄 Actualizar padrones** y **✉ Enviar padrones**.
+- *Actualizar padrones*: un pedido por médico en `padron_cola`. El worker entra a Efectores de a uno (≈1 min por médico,
+  con una pausa entre cada uno). Opcional: "Enviar por mail a cada médico al terminar" (Excel y/o PDF).
+- *Enviar padrones*: un pedido por médico en `mails_cola` con `tipo = 'padron_servidor'`. El worker arma el Excel/PDF con
+  el padrón guardado en `padrones` (`padron_archivos.py`) y lo manda al mail del médico. No hace falta dejar la página abierta.
+- El avance queda debajo de cada nombre y se refresca solo cada 20 s. Hay filtros "Padrón sin actualizar este mes" y
+  "Padrón sin enviar este mes" para elegir rápido a quién mandar.
+- El worker sigue dando vueltas hasta vaciar las colas (antes procesaba 10 y el resto quedaba esperando). El workflow corta a los 120 min.
+1. **Supabase → SQL Editor:** ejecutar `facturas-api/setup_lote.sql` (agrega 3 columnas y hace que cada tanda mande un solo aviso a GitHub).

@@ -24,7 +24,7 @@ permissions:
 jobs:
   procesar:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 120   # tandas grandes de padrones: ~1 min por médico
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
@@ -44,7 +44,7 @@ jobs:
       - name: Ver si hay pedidos
         id: check
         working-directory: facturas-api
-        run: pip install -q requests && python worker.py --check
+        run: pip install -q requests fpdf2==2.9.0 && python worker.py --check
       - name: Instalar navegador
         if: steps.check.outputs.has_browser == 'true'
         working-directory: facturas-api
@@ -52,4 +52,6 @@ jobs:
       - name: Procesar pedidos
         if: steps.check.outputs.has_work == 'true'
         working-directory: facturas-api
+        env:
+          HAY_NAVEGADOR: ${{ steps.check.outputs.has_browser }}
         run: python worker.py

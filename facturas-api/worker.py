@@ -1,10 +1,10 @@
-"""Procesa los pedidos pendientes de facturas_cola, padron_cola y mails_cola (lo ejecuta GitHub Actions cada 5 minutos).
+"""Procesa los pedidos pendientes de facturas_cola, padron_cola y mails_cola (lo lanza Supabase al crear un pedido).
 Por cada pedido: lee CUIT/clave/mail del médico en Supabase, baja su última factura emitida de ARCA
 y se la envía por mail. NO imprime datos sensibles (los logs de Actions son públicos si el repo es público).
 
   python worker.py --check     -> escribe has_work y has_browser (true|false) en $GITHUB_OUTPUT
   python worker.py             -> procesa hasta MAX_POR_CORRIDA pedidos"""
-import base64, os, re, smtplib, sys
+import base64, os, re, smtplib, sys, time
 from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 import requests
@@ -16,7 +16,10 @@ if _base and _crudo.rstrip("/") != _base.group(0):
     print("aviso: el secret SUPABASE_URL tiene texto de más después de .supabase.co (se ignora)")
 KEY = os.environ["SUPABASE_SERVICE_KEY"]
 H = {"apikey": KEY, "Authorization": "Bearer " + KEY, "Content-Type": "application/json", "Prefer": "return=representation"}
-MAX_POR_CORRIDA = 10
+MAX_POR_CORRIDA = 10            # pedidos por vuelta; el worker sigue dando vueltas hasta vaciar las colas
+PRESUPUESTO_SEG = 100 * 60      # deja de tomar pedidos nuevos a los 100 min (el workflow corta a los 120)
+_inicio = time.monotonic()
+hay_tiempo = lambda: time.monotonic() - _inicio < PRESUPUESTO_SEG
 ahora = lambda: datetime.now(timezone.utc)
 iso = lambda d: d.isoformat().replace("+00:00", "Z")
 
@@ -50,21 +53,40 @@ def mails_pendientes(campos="id"):
 
 
 def padrones_pendientes():
-    try:
-        return get("padron_cola", select="id,medico_id", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
-    except requests.HTTPError:        # la tabla todavía no existe
-        return []
+    for campos in ("id,medico_id,enviar_mail,formatos", "id,medico_id"):   # sin setup_lote.sql no existen las columnas nuevas
+        try:
+            return get("padron_cola", select=campos, estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
+        except requests.HTTPError:        # columna o tabla que todavía no existe
+            continue
+    return []
+
+
+def encolar_mail_padron(medico_id, formatos):
+    """Después de actualizar: deja el mail del padrón en cola (los archivos los arma procesar_mails)."""
+    r = requests.post(f"{URL}/mails_cola", headers={**H, "Prefer": "return=minimal"}, timeout=30,
+                      json={"medico_id": medico_id, "tipo": "padron_servidor", "formatos": formatos or "xls,pdf", "estado": "pendiente"})
+    r.raise_for_status()
 
 
 def procesar_padrones():
-    """Actualizar padrón: entra a Efectores sin ventana, baja el Excel, lo convierte en filas y lo guarda en `padrones`."""
-    if not padrones_pendientes():
-        return
+    """Actualizar padrón: entra a Efectores sin ventana, baja el Excel, lo convierte en filas y lo guarda en `padrones`.
+    Devuelve cuántos pedidos tomó."""
+    lote = padrones_pendientes()
+    if not lote:
+        return 0
+    if os.environ.get("HAY_NAVEGADOR", "true") != "true":
+        return 0        # esta corrida arrancó sin navegador; el aviso del pedido nuevo ya lanzó otra que sí lo instala
     import efectores_core  # necesita Playwright
 
-    for p in padrones_pendientes():
+    hechos = 0
+    for i, p in enumerate(lote):
+        if not hay_tiempo():
+            break
         if not patch("padron_cola", {"id": "eq." + p["id"], "estado": "eq.pendiente"}, {"estado": "procesando"}):
             continue
+        hechos += 1
+        if i:
+            time.sleep(3)   # de a uno y con una pausa: no saturar Efectores
 
         def cerrar(estado, detalle):
             patch("padron_cola", {"id": "eq." + p["id"]}, {"estado": estado, "detalle": detalle, "procesado": iso(ahora())})
@@ -80,12 +102,34 @@ def procesar_padrones():
                               headers={**H, "Prefer": "resolution=merge-duplicates,return=minimal"},
                               json={"medico_id": m["id"], "filename": nombre, "filas": filas, "updated_at": iso(ahora())})
             r.raise_for_status()
-            cerrar("ok", "Padrón actualizado: %d afiliados." % len(filas))
+            detalle = "Padrón actualizado: %d afiliados." % len(filas)
+            if p.get("enviar_mail"):
+                try:
+                    encolar_mail_padron(m["id"], p.get("formatos")); detalle += " Mail en cola."
+                except requests.HTTPError:
+                    detalle += " No se pudo poner el mail en cola."
+            cerrar("ok", detalle)
             print("padron", p["id"], "ok")
         except ValueError as e:                      # errores esperados (clave incorrecta, sin archivo…)
             cerrar("error", str(e)); print("padron", p["id"], "error controlado:", e)
         except Exception as e:                       # no imprimir el detalle: puede contener datos sensibles
             cerrar("error", "Error inesperado. Reintentá más tarde."); print("padron", p["id"], "error:", type(e).__name__)
+    return hechos
+
+
+def adjuntos_del_servidor(medico_id, nombre, formatos):
+    """Arma el Excel y/o PDF con el padrón guardado del médico (envíos en lote: el navegador no manda archivos)."""
+    import padron_archivos
+    pad = (get("padrones", select="filas", medico_id="eq." + str(medico_id), order="updated_at.desc", limit=1) or [None])[0]
+    filas = (pad or {}).get("filas") or []
+    if not filas:
+        raise ValueError("El médico no tiene padrón cargado. Actualizalo primero.")
+    base = "PADRON " + (nombre or "").strip().upper()
+    fmt = {x.strip() for x in (formatos or "xls,pdf").split(",")}
+    adj = []
+    if "xls" in fmt: adj.append((base + ".xls", padron_archivos.excel(filas)))
+    if "pdf" in fmt: adj.append((base + ".pdf", padron_archivos.pdf(filas, nombre)))
+    return adj
 
 
 MAX_ADJUNTOS_BYTES = 20 * 1024 * 1024
@@ -94,9 +138,21 @@ MAX_ADJUNTOS_BYTES = 20 * 1024 * 1024
 def procesar_mails():
     """Padrón por mail: el destinatario, el asunto y el texto los define el servidor (no la app),
     así nadie puede usar la cola para mandar mails a cualquier dirección. Los adjuntos se borran al terminar."""
-    for p in mails_pendientes("id,medico_id,adjuntos"):
+    lote = []
+    for campos in ("id,medico_id,tipo,formatos,adjuntos", "id,medico_id,adjuntos"):   # sin setup_lote.sql no existe "formatos"
+        try:
+            lote = get("mails_cola", select=campos, estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA); break
+        except requests.HTTPError:
+            continue
+    hechos = 0
+    for i, p in enumerate(lote):
+        if not hay_tiempo():
+            break
         if not patch("mails_cola", {"id": "eq." + p["id"], "estado": "eq.pendiente"}, {"estado": "procesando"}):
             continue
+        hechos += 1
+        if i:
+            time.sleep(2)   # Gmail desconfía de muchos mails seguidos
 
         def cerrar(estado, detalle):
             patch("mails_cola", {"id": "eq." + p["id"]}, {"estado": estado, "detalle": detalle, "procesado": iso(ahora()), "adjuntos": None})
@@ -105,7 +161,10 @@ def procesar_mails():
             m = (get("medicos", select="nombre,mail", id="eq." + p["medico_id"]) or [None])[0]
             if not m: cerrar("error", "Médico no encontrado."); continue
             if "@" not in (m.get("mail") or ""): cerrar("error", "El médico no tiene mail válido."); continue
-            adj = p.get("adjuntos") or []
+            if p.get("tipo") == "padron_servidor":
+                adj = [{"nombre": n, "b64": base64.b64encode(d).decode()} for n, d in adjuntos_del_servidor(p["medico_id"], m["nombre"], p.get("formatos"))]
+            else:
+                adj = p.get("adjuntos") or []
             if not adj: cerrar("error", "No hay archivos adjuntos."); continue
 
             msg = EmailMessage()
@@ -136,6 +195,7 @@ def procesar_mails():
             cerrar("error", str(e)); print("mail", p["id"], "error controlado")
         except Exception as e:
             cerrar("error", "Error inesperado. Reintentá más tarde."); print("mail", p["id"], "error:", type(e).__name__)
+    return hechos
 
 
 def smtp_conectar():
@@ -192,15 +252,19 @@ def main():
         print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| mails =", mails); return
 
     # pedidos que quedaron "procesando" hace más de 1 hora (corrida interrumpida)
-    for cola in ("facturas_cola", "padron_cola"):
+    for cola in ("facturas_cola", "padron_cola", "mails_cola"):
         try:
             patch(cola, {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
                   {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
         except requests.HTTPError:    # tabla todavía no creada
             pass
 
-    procesar_mails()                # no necesita navegador
-    procesar_padrones()
+    # vueltas hasta vaciar las colas (antes quedaban trabados los pedidos después del 10°)
+    while hay_tiempo():
+        hechos = procesar_mails()       # no necesita navegador
+        hechos += procesar_padrones()   # al terminar cada padrón puede encolar su mail: lo toma la vuelta siguiente
+        if not hechos:
+            break
     if not pendientes():
         return
 
