@@ -244,8 +244,25 @@ def reintentar_ultimo_padron():
         print("reintentando el último pedido de padrón")
 
 
+def reintentar_ultima_factura():
+    """Modo prueba sin pedidos pendientes: vuelve a poner en cola el último pedido de factura que falló
+    (salvo que ARCA haya rechazado el CUIT o la clave: reintentar puede bloquear la clave fiscal)."""
+    if not PROBAR_FACTURA or "--check" not in sys.argv:
+        return
+    try:
+        if get("facturas_cola", select="id", estado="eq.pendiente", limit=1):
+            return
+        ult = get("facturas_cola", select="id,estado,detalle", order="creado.desc", limit=1)
+    except requests.HTTPError:
+        return
+    if ult and ult[0]["estado"] == "error" and not re.search(r"rechaz|no acept", ult[0].get("detalle") or "", re.I):
+        patch("facturas_cola", {"id": "eq." + ult[0]["id"]}, {"estado": "pendiente", "detalle": None, "creado": iso(ahora())})
+        print("prueba: se reintenta el último pedido de factura")
+
+
 def main():
     reintentar_ultimo_padron()
+    reintentar_ultima_factura()
     if "--check" in sys.argv:
         diagnostico()
         if os.environ.get("PROBAR_MAIL") == "true":

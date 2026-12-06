@@ -76,23 +76,39 @@ def _login(page, cuit, clave, paso):
 
 
 def _abrir_rcel(ctx, page, paso):
-    """Desde el portal, abre "Comprobantes en línea" (se abre en otra pestaña)."""
+    """Desde el portal, abre "Comprobantes en línea". Puede abrirse en otra pestaña o en la misma."""
     paso[0] = "portal"; print("  paso:", paso[0])
-    page.wait_for_timeout(2000)
-    buscador = page.locator("#buscadorInput, input[placeholder*='uscador'], input[placeholder*='uscar']").first
-    if buscador.count():
-        buscador.fill("Comprobantes en línea")
-        page.wait_for_timeout(1500)
-    destino = page.get_by_text(re.compile(r"comprobantes en l[ií]nea", re.I)).first
-    if not destino.count():
-        _describir(page)
-        raise ValueError("No se encontró 'Comprobantes en línea' en el portal de ARCA (¿el médico tiene el servicio adherido?).")
-    with ctx.expect_page(timeout=45_000) as nueva:
-        destino.click()
-    rcel = nueva.value
-    rcel.set_default_timeout(30_000)
-    rcel.wait_for_load_state("networkidle")
-    return rcel
+    page.wait_for_timeout(3000)
+    rx = re.compile(r"comprobantes en l[ií]nea", re.I)
+    es_rcel = lambda u: "fe.afip.gob.ar" in (u or "") or "rcel" in (u or "").lower()
+    candidatos = [page.get_by_role("link", name=re.compile(r"^\s*comprobantes en l[ií]nea\s*$", re.I)),
+                  page.get_by_role("link", name=rx),
+                  page.locator("a, button, [role=button], [onclick]").filter(has_text=rx),
+                  page.get_by_text(rx)]
+    for loc in candidatos:
+        for i in range(min(loc.count(), 3)):
+            el = loc.nth(i)
+            try:
+                if not el.is_visible():
+                    continue
+                antes = set(ctx.pages)
+                el.click(timeout=10_000)
+                for _ in range(40):            # hasta ~20 s
+                    page.wait_for_timeout(500)
+                    for pg in ctx.pages:
+                        if es_rcel(pg.url) or (pg not in antes and pg.url not in ("", "about:blank")):
+                            pg.set_default_timeout(30_000)
+                            try:
+                                pg.wait_for_load_state("networkidle", timeout=30_000)
+                            except Exception:
+                                pass
+                            print("  abierto:", _ruta(pg.url))
+                            return pg
+                print("  aviso: el click", i, "no abrió Comprobantes en línea; se prueba otro")
+            except Exception as e:
+                print("  aviso: click falló:", type(e).__name__)
+    _describir(page)
+    raise ValueError("No se pudo abrir 'Comprobantes en línea' desde el portal de ARCA.")
 
 
 def _elegir_persona(rcel, paso):
