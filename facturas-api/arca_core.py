@@ -16,7 +16,7 @@ class CredencialesInvalidas(ValueError):
 
 
 def _ruta(u):
-    return re.sub(r"[?#].*$", "", u or "")
+    return re.sub(r"[;?#].*$", "", u or "")
 
 
 def _describir(page, cuit=""):
@@ -35,6 +35,15 @@ def _describir(page, cuit=""):
             print("  diag campos:", inputs[:30])
     except Exception as e:
         print("  diag error:", type(e).__name__)
+
+
+def _esperar(page, ms=15_000):
+    """Espera a que la página cargue. El portal tiene videos embebidos y nunca queda "quieto": no fallar por eso."""
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=ms)
+        page.wait_for_load_state("networkidle", timeout=ms)
+    except Exception:
+        pass
 
 
 def _fecha(txt):
@@ -68,31 +77,47 @@ def _login(page, cuit, clave, paso):
     page.fill("#F1\\:password", clave)
     page.click("#F1\\:btnIngresar")
     try:
-        page.wait_for_url(lambda u: "login.xhtml" not in u, timeout=40_000)
+        page.wait_for_url(lambda u: "auth.afip.gob.ar" not in u, timeout=40_000)   # sale del login (va al portal)
     except PWTimeout:
         # no reintentar: ARCA bloquea la clave fiscal después de varios intentos fallidos
         raise CredencialesInvalidas("ARCA rechazó la Clave AFIP (o pidió un paso extra). Verificala antes de reintentar.")
-    page.wait_for_load_state("networkidle")
+    _esperar(page)
 
 
 def _abrir_rcel(ctx, page, paso):
-    """Desde el portal, abre "Comprobantes en línea" (se abre en otra pestaña)."""
+    """Desde el portal, abre "Comprobantes en línea". Puede abrirse en otra pestaña o en la misma."""
     paso[0] = "portal"; print("  paso:", paso[0])
-    page.wait_for_timeout(2000)
-    buscador = page.locator("#buscadorInput, input[placeholder*='uscador'], input[placeholder*='uscar']").first
-    if buscador.count():
-        buscador.fill("Comprobantes en línea")
-        page.wait_for_timeout(1500)
-    destino = page.get_by_text(re.compile(r"comprobantes en l[ií]nea", re.I)).first
-    if not destino.count():
-        _describir(page)
-        raise ValueError("No se encontró 'Comprobantes en línea' en el portal de ARCA (¿el médico tiene el servicio adherido?).")
-    with ctx.expect_page(timeout=45_000) as nueva:
-        destino.click()
-    rcel = nueva.value
-    rcel.set_default_timeout(30_000)
-    rcel.wait_for_load_state("networkidle")
-    return rcel
+    page.wait_for_timeout(3000)
+    rx = re.compile(r"comprobantes en l[ií]nea", re.I)
+    es_rcel = lambda u: "fe.afip.gob.ar" in (u or "") or "rcel" in (u or "").lower()
+    candidatos = [page.get_by_role("link", name=re.compile(r"^\s*comprobantes en l[ií]nea\s*$", re.I)),
+                  page.get_by_role("link", name=rx),
+                  page.locator("a, button, [role=button], [onclick]").filter(has_text=rx),
+                  page.get_by_text(rx)]
+    for loc in candidatos:
+        for i in range(min(loc.count(), 3)):
+            el = loc.nth(i)
+            try:
+                if not el.is_visible():
+                    continue
+                antes = set(ctx.pages)
+                el.click(timeout=10_000)
+                for _ in range(40):            # hasta ~20 s
+                    page.wait_for_timeout(500)
+                    for pg in ctx.pages:
+                        if es_rcel(pg.url) or (pg not in antes and pg.url not in ("", "about:blank")):
+                            pg.set_default_timeout(30_000)
+                            try:
+                                _esperar(pg)
+                            except Exception:
+                                pass
+                            print("  abierto:", _ruta(pg.url))
+                            return pg
+                print("  aviso: el click", i, "no abrió Comprobantes en línea; se prueba otro")
+            except Exception as e:
+                print("  aviso: click falló:", type(e).__name__)
+    _describir(page)
+    raise ValueError("No se pudo abrir 'Comprobantes en línea' desde el portal de ARCA.")
 
 
 def _elegir_persona(rcel, paso):
@@ -102,7 +127,7 @@ def _elegir_persona(rcel, paso):
     if "index_bis" in rcel.url or rcel.get_by_text(re.compile("persona a representar", re.I)).count():
         if botones.count():
             botones.first.click()
-            rcel.wait_for_load_state("networkidle")
+            _esperar(rcel)
 
 
 def _consultar_y_descargar(rcel, outdir: Path, paso):
@@ -112,7 +137,7 @@ def _consultar_y_descargar(rcel, outdir: Path, paso):
     if not link.count():
         _describir(rcel)
         raise ValueError("No apareció el menú 'Consultas' en Comprobantes en línea.")
-    link.click(); rcel.wait_for_load_state("networkidle")
+    link.click(); _esperar(rcel)
 
     paso[0] = "filtro"; print("  paso:", paso[0])
     desde = (date.today() - timedelta(days=DIAS)).strftime("%d/%m/%Y")
@@ -130,7 +155,7 @@ def _consultar_y_descargar(rcel, outdir: Path, paso):
     if not _click_texto(rcel, r"^\s*buscar\s*$"):
         _describir(rcel)
         raise ValueError("No se encontró el botón 'Buscar' en Consultas.")
-    rcel.wait_for_load_state("networkidle")
+    _esperar(rcel)
 
     paso[0] = "resultados"; print("  paso:", paso[0])
     try:
@@ -158,7 +183,7 @@ def _consultar_y_descargar(rcel, outdir: Path, paso):
         # algunas versiones piden entrar al detalle ("Ver") y recién ahí "Imprimir"
         ver = fila.locator("input[value*='Ver' i], a:has-text('Ver'), button:has-text('Ver'), [title*='Ver' i]").first
         if ver.count():
-            ver.click(); rcel.wait_for_load_state("networkidle")
+            ver.click(); _esperar(rcel)
             pdf = _bajar_pdf(rcel, rcel.locator("body"), outdir)
     if not pdf:
         _describir(rcel)
