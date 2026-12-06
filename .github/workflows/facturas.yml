@@ -39,7 +39,7 @@ jobs:
       REINTENTAR_PADRON: ${{ inputs.reintentar_padron }}
       PROBAR_MAIL: ${{ inputs.probar_mail }}
       PROBAR_FACTURA: ${{ inputs.probar_factura }}
-      FACTURAS_ACTIVAS: ${{ vars.FACTURAS_ACTIVAS }}   # Settings > Secrets and variables > Actions > Variables
+      FACTURAS_ACTIVAS: ${{ vars.FACTURAS_ACTIVAS || 'true' }}   # prendido; para pausar: variable del repo FACTURAS_ACTIVAS = false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
