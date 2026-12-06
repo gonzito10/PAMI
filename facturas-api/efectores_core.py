@@ -49,6 +49,8 @@ def descargar(usuario, contrasena):
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
+        paso = ["login"]
+        page = None
         try:
             # hora de Argentina: el login manda la fecha de la "PC" y Efectores la compara con la suya
             ctx = browser.new_context(timezone_id="America/Argentina/Buenos_Aires", locale="es-AR")
@@ -82,11 +84,13 @@ def descargar(usuario, contrasena):
                 if "error_formulario" in page.url:
                     raise ValueError("Efectores mostró un aviso después del login: " + texto)
 
+            paso[0] = "exportacion"; print("  paso:", paso[0])
             # 2. Exportación → 3. NUEVO
             panel = _click_exportacion(page)
             with page.expect_navigation():
                 page.click("#b_nuevo")
 
+            paso[0] = "formulario"; print("  paso:", paso[0])
             # 4. Período anterior (2ª opción) + Excel + ACEPTAR
             sel = page.locator("#c_periodo")
             opciones = sel.locator("option")
@@ -98,6 +102,7 @@ def descargar(usuario, contrasena):
                 page.click("#b_aceptar")
             page.wait_for_load_state("networkidle")
 
+            paso[0] = "buscar"; print("  paso:", paso[0])
             # 5. Volver al panel, esperar que se genere y BUSCAR (reintenta hasta ~2 minutos)
             ruta = None
             for intento in range(6):
@@ -115,12 +120,16 @@ def descargar(usuario, contrasena):
             if not ruta:
                 raise ValueError("Efectores no generó el archivo del padrón. Reintentá más tarde.")
 
+            paso[0] = "descarga"; print("  paso:", paso[0])
             # 6. Descargar (misma sesión)
             r = ctx.request.post(MOSTRAR_FILE, multipart={"fdf_path": ruta}, timeout=60_000)
             datos = r.body()
             if not r.ok or len(datos) < 50 or b'id="c_usuario"' in datos:
                 raise ValueError("No se pudo descargar el archivo del padrón desde Efectores.")
             return ruta.split("/")[-1], datos
+        except PWTimeout:
+            if page: _describir(page)
+            raise ValueError(f"Efectores no respondió a tiempo (paso: {paso[0]}). Reintentá más tarde.")
         finally:
             browser.close()
 
