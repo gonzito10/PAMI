@@ -50,7 +50,8 @@ def descargar(usuario, contrasena):
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         try:
-            ctx = browser.new_context()
+            # hora de Argentina: el login manda la fecha de la "PC" y Efectores la compara con la suya
+            ctx = browser.new_context(timezone_id="America/Argentina/Buenos_Aires", locale="es-AR")
             page = ctx.new_page(); page.set_default_timeout(30_000)
 
             # 1. Login
@@ -66,6 +67,20 @@ def descargar(usuario, contrasena):
             if "login.php" in page.url:
                 # no reintentar: Efectores puede bloquear la cuenta
                 raise CredencialesInvalidas("Usuario o contraseña de Efectores incorrectos. Verificalos antes de reintentar.")
+
+            # Aviso intermedio de Efectores (error_formulario.php con botón "continuar")
+            if "error_formulario" in page.url or page.locator("#continuar").count():
+                texto = re.sub(r"\s+", " ", page.inner_text("body"))[:300]
+                if page.locator("#continuar").count():
+                    print("  aviso de Efectores después del login: se toca 'continuar'")
+                    try:
+                        with page.expect_navigation():
+                            page.click("#continuar")
+                        page.wait_for_load_state("networkidle")
+                    except PWTimeout:
+                        pass
+                if "error_formulario" in page.url:
+                    raise ValueError("Efectores mostró un aviso después del login: " + texto)
 
             # 2. Exportación → 3. NUEVO
             panel = _click_exportacion(page)
