@@ -392,8 +392,17 @@ window.addEventListener('DOMContentLoaded', async () => {
     await cargarPadronDesdeSupabase();
   }
 
-  // 4. Verificar extensión Chrome
-  verificarPadronExtension();
+  // 4. Si quedó un pedido de actualización en curso, seguir esperándolo
+  if (medicoActivo && medicoActivo.id) {
+    const { data: enCurso } = await db.from('padron_cola').select('id')
+      .eq('medico_id', String(medicoActivo.id)).in('estado', ['pendiente', 'procesando'])
+      .order('creado', { ascending: false }).limit(1).maybeSingle();
+    if (enCurso) {
+      const btn = document.getElementById('btn-import-efect');
+      btn.classList.add('loading'); btn.textContent = '⏳ En cola...'; btn.disabled = true;
+      esperarPedidoPadron(enCurso.id, btn);
+    }
+  }
 });
 
 async function enrichMedicoConMail(medico) {
@@ -472,73 +481,62 @@ function actualizarEstadoPadron(fecha) {
   if (fecha) document.getElementById('medico-padron-fecha').textContent = 'Última actualización: ' + fecha;
 }
 
-// ── EXTENSIÓN CHROME ──────────────────────────────────────────────────────────
-// IMPORTANTE: reemplazá con el ID de tu extensión (lo ves en chrome://extensions)
-// ID FIJO: se deriva de la clave "key" en manifest.json, es el mismo en
-// cualquier computadora que cargue esta misma carpeta de extensión.
-const PAMI_EXTENSION_ID = 'oohnpnfklboagfnfldnjicclfkpkkmnf';
+// ── ACTUALIZAR PADRÓN (GitHub Actions entra a Efectores sin ventana) ─────────
+// El botón crea un pedido en padron_cola. Cada 5 minutos GitHub Actions lo toma, entra a Efectores,
+// baja el padrón y lo guarda en la tabla padrones. Acá solo esperamos el resultado.
 let pollingIntervalo = null;
 
-function actualizarPadron() {
-  if (!medicoActivo) { alert('No hay médico activo.'); return; }
-  if (!medicoActivo.clave) { alert('Este médico no tiene contraseña de Efectores guardada.'); return; }
-  if (typeof chrome === 'undefined' || !chrome.runtime) {
-    alert('La extensión PAMI Padrón no está instalada o no está activa.\nInstalá la extensión desde chrome://extensions.');
-    return;
-  }
-  const btn = document.getElementById('btn-import-efect');
-  btn.classList.add('loading'); btn.textContent = '⏳ Iniciando...'; btn.disabled = true;
-  chrome.runtime.sendMessage(PAMI_EXTENSION_ID,
-    { action: 'descargarPadron', usuario: medicoActivo.usuario, contrasena: medicoActivo.clave },
-    (response) => {
-      if (chrome.runtime.lastError || !response || !response.ok) {
-        btn.classList.remove('loading'); btn.textContent = '🔄 Actualizar padrón'; btn.disabled = false;
-        alert('No se pudo conectar con la extensión PAMI.\nVerificá que esté instalada y que el dominio esté autorizado en el manifest.');
-        return;
-      }
-      toast('🔄 Descargando padrón de ' + medicoActivo.nombre + '...');
-      iniciarPolling(btn);
-    }
-  );
+function restaurarBotonPadron(btn) {
+  btn.classList.remove('loading'); btn.textContent = '🔄 Actualizar padrón'; btn.disabled = false;
 }
 
-function iniciarPolling(btn) {
-  let intentos = 0;
+async function actualizarPadron() {
+  if (!medicoActivo || !medicoActivo.id) { alert('No hay médico activo.'); return; }
+  if (!medicoActivo.clave) { alert('Este médico no tiene contraseña de Efectores guardada.'); return; }
+  const btn = document.getElementById('btn-import-efect');
+  btn.classList.add('loading'); btn.textContent = '⏳ En cola...'; btn.disabled = true;
+  try {
+    // si ya hay un pedido en curso para este médico, seguimos ese
+    const { data: enCurso } = await db.from('padron_cola').select('id')
+      .eq('medico_id', String(medicoActivo.id)).in('estado', ['pendiente', 'procesando'])
+      .order('creado', { ascending: false }).limit(1).maybeSingle();
+    let id = enCurso && enCurso.id;
+    if (!id) {
+      id = crypto.randomUUID();
+      const { error } = await db.from('padron_cola').insert({ id, medico_id: String(medicoActivo.id), estado: 'pendiente' });
+      if (error) throw error;
+    }
+    toast('🔄 Pedido en cola. En 5 a 10 minutos se actualiza el padrón (podés cerrar la página).');
+    esperarPedidoPadron(id, btn);
+  } catch (e) {
+    restaurarBotonPadron(btn);
+    alert('No se pudo crear el pedido: ' + e.message);
+  }
+}
+
+function esperarPedidoPadron(id, btn) {
+  const inicio = Date.now();
   if (pollingIntervalo) clearInterval(pollingIntervalo);
-  pollingIntervalo = setInterval(() => {
-    intentos++;
-    if (intentos > 80) {
-      clearInterval(pollingIntervalo); pollingIntervalo = null;
-      btn.classList.remove('loading'); btn.textContent = '🔄 Actualizar padrón'; btn.disabled = false;
-      toast('⏱ Tiempo agotado. Intentá de nuevo.');
+  pollingIntervalo = setInterval(async () => {
+    if (Date.now() - inicio > 25 * 60 * 1000) {
+      clearInterval(pollingIntervalo); pollingIntervalo = null; restaurarBotonPadron(btn);
+      toast('⏱ Sigue en cola. Volvé a abrir el padrón en unos minutos.');
       return;
     }
-    chrome.runtime.sendMessage(PAMI_EXTENSION_ID, { action: 'getArchivoPadron' }, (response) => {
-      if (chrome.runtime.lastError || !response || !response.datos) return;
-      clearInterval(pollingIntervalo); pollingIntervalo = null;
-      btn.classList.remove('loading'); btn.classList.add('ok'); btn.textContent = '✔ Padrón actualizado';
-      setTimeout(() => { btn.classList.remove('ok'); btn.textContent = '🔄 Actualizar padrón'; btn.disabled = false; }, 3000);
-      cargarDesdeBase64(response.nombre, response.datos);
-    });
-  }, 3000);
-}
-
-function verificarPadronExtension() {
-  if (typeof chrome === 'undefined' || !chrome.runtime) return;
-  chrome.runtime.sendMessage(PAMI_EXTENSION_ID, { action: 'getArchivoPadron' }, (response) => {
-    if (chrome.runtime.lastError || !response || !response.datos) return;
-    cargarDesdeBase64(response.nombre, response.datos);
-  });
-}
-
-function cargarDesdeBase64(nombre, base64) {
-  toast('📂 Procesando padrón: ' + nombre + '...');
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  const blob = new Blob([bytes.buffer], {type:'application/vnd.ms-excel'});
-  const file = new File([blob], nombre, {type:'application/vnd.ms-excel'});
-  handleFile(file);
+    const { data: p } = await db.from('padron_cola').select('estado,detalle').eq('id', id).maybeSingle();
+    if (!p) return;
+    if (p.estado === 'procesando') btn.textContent = '⏳ Descargando de Efectores...';
+    if (p.estado !== 'ok' && p.estado !== 'error') return;
+    clearInterval(pollingIntervalo); pollingIntervalo = null;
+    if (p.estado === 'error') {
+      restaurarBotonPadron(btn);
+      alert('No se pudo actualizar el padrón:\n' + (p.detalle || 'Error desconocido.'));
+      return;
+    }
+    await cargarPadronDesdeSupabase();
+    btn.classList.remove('loading'); btn.classList.add('ok'); btn.textContent = '✔ Padrón actualizado';
+    setTimeout(() => { btn.classList.remove('ok'); restaurarBotonPadron(btn); }, 3000);
+  }, 10000);
 }
 
 // ── FILE HANDLING ─────────────────────────────────────────────────────────────

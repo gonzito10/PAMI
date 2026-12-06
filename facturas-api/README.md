@@ -36,3 +36,13 @@ Sin login no se puede leer ni modificar nada de la base. Solo entran los mails c
 4. Recomendado: **Authentication → Sign In / Providers →** desactivar *Allow new users to sign up*.
 5. El portal del padrón (`portal_padron.html`) sigue entrando con el usuario UP, pero solo puede ver el nombre y el padrón de ese médico.
 6. Como hasta ahora las claves de Efectores y AFIP eran legibles con la clave pública, conviene que los médicos las cambien.
+
+## Actualizar padrón sin extensión (`setup_padron_cola.sql`)
+El botón **🔄 Actualizar padrón** ya no usa la extensión de Chrome ni abre ninguna ventana. Crea un pedido en la
+tabla `padron_cola` y el mismo workflow de GitHub Actions entra a Efectores sin ventana (headless), baja el padrón
+del período anterior en Excel, lo lee y lo guarda en la tabla `padrones`. La página muestra el resultado sola.
+1. **Supabase → SQL Editor:** ejecutar `facturas-api/setup_padron_cola.sql` (después de `setup_seguridad.sql`).
+2. Listo: usa los mismos secrets que las facturas. La extensión "PAMI Padrón Downloader" se puede desinstalar.
+- Demora típica: 5 a 10 minutos. Se puede cerrar la página; al volver a abrir el padrón sigue esperando el pedido.
+- Si Efectores rechaza la contraseña, el pedido termina con error y **no reintenta** (para no bloquear la cuenta).
+- La carga manual (📂 Importar Excel o arrastrar el archivo) sigue funcionando igual.

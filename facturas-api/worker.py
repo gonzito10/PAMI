@@ -1,8 +1,8 @@
-"""Procesa los pedidos pendientes de facturas_cola y mails_cola (lo ejecuta GitHub Actions cada 5 minutos).
+"""Procesa los pedidos pendientes de facturas_cola, padron_cola y mails_cola (lo ejecuta GitHub Actions cada 5 minutos).
 Por cada pedido: lee CUIT/clave/mail del médico en Supabase, baja su última factura emitida de ARCA
 y se la envía por mail. NO imprime datos sensibles (los logs de Actions son públicos si el repo es público).
 
-  python worker.py --check     -> escribe has_work y has_facturas (true|false) en $GITHUB_OUTPUT
+  python worker.py --check     -> escribe has_work y has_browser (true|false) en $GITHUB_OUTPUT
   python worker.py             -> procesa hasta MAX_POR_CORRIDA pedidos"""
 import base64, os, re, smtplib, sys
 from email.message import EmailMessage
@@ -34,6 +34,45 @@ def mails_pendientes(campos="id"):
         return get("mails_cola", select=campos, estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
     except requests.HTTPError:        # la tabla todavía no existe
         return []
+
+
+def padrones_pendientes():
+    try:
+        return get("padron_cola", select="id,medico_id", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
+    except requests.HTTPError:        # la tabla todavía no existe
+        return []
+
+
+def procesar_padrones():
+    """Actualizar padrón: entra a Efectores sin ventana, baja el Excel, lo convierte en filas y lo guarda en `padrones`."""
+    if not padrones_pendientes():
+        return
+    import efectores_core  # necesita Playwright
+
+    for p in padrones_pendientes():
+        if not patch("padron_cola", {"id": "eq." + p["id"], "estado": "eq.pendiente"}, {"estado": "procesando"}):
+            continue
+
+        def cerrar(estado, detalle):
+            patch("padron_cola", {"id": "eq." + p["id"]}, {"estado": estado, "detalle": detalle, "procesado": iso(ahora())})
+
+        try:
+            m = (get("medicos", select="id,usuario,contrasena", id="eq." + p["medico_id"]) or [None])[0]
+            if not m: cerrar("error", "Médico no encontrado."); continue
+            if not (m.get("usuario") or "").strip(): cerrar("error", "El médico no tiene usuario de Efectores."); continue
+            if not m.get("contrasena"): cerrar("error", "El médico no tiene contraseña de Efectores."); continue
+
+            nombre, filas = efectores_core.obtener_padron(m["usuario"].strip(), m["contrasena"])
+            r = requests.post(f"{URL}/padrones", params={"on_conflict": "medico_id"}, timeout=60,
+                              headers={**H, "Prefer": "resolution=merge-duplicates,return=minimal"},
+                              json={"medico_id": m["id"], "filename": nombre, "filas": filas, "updated_at": iso(ahora())})
+            r.raise_for_status()
+            cerrar("ok", "Padrón actualizado: %d afiliados." % len(filas))
+            print("padron", p["id"], "ok")
+        except ValueError as e:                      # errores esperados (clave incorrecta, sin archivo…)
+            cerrar("error", str(e)); print("padron", p["id"], "error controlado")
+        except Exception as e:                       # no imprimir el detalle: puede contener datos sensibles
+            cerrar("error", "Error inesperado. Reintentá más tarde."); print("padron", p["id"], "error:", type(e).__name__)
 
 
 MAX_ADJUNTOS_BYTES = 20 * 1024 * 1024
@@ -82,16 +121,23 @@ def procesar_mails():
 
 def main():
     if "--check" in sys.argv:
-        fac, mails = bool(pendientes()), bool(mails_pendientes())
+        fac, pad, mails = bool(pendientes()), bool(padrones_pendientes()), bool(mails_pendientes())
+        nav, work = fac or pad, fac or pad or mails
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
-            f.write(f"has_facturas={'true' if fac else 'false'}\nhas_work={'true' if (fac or mails) else 'false'}\n")
-        print("pedidos pendientes: facturas =", fac, "| mails =", mails); return
+            f.write(f"has_browser={'true' if nav else 'false'}\nhas_work={'true' if work else 'false'}\n")
+        print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| mails =", mails); return
 
     # pedidos que quedaron "procesando" hace más de 1 hora (corrida interrumpida)
     patch("facturas_cola", {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
           {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
+    try:
+        patch("padron_cola", {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
+              {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
+    except requests.HTTPError:
+        pass
 
     procesar_mails()                # no necesita navegador
+    procesar_padrones()
     if not pendientes():
         return
 
