@@ -273,10 +273,11 @@ def main():
             f.write(f"has_browser={'true' if nav else 'false'}\nhas_work={'true' if work else 'false'}\n")
         print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| mails =", mails); return
 
-    # pedidos de factura viejos (de cuando el sistema estaba en pausa): no mandarlos ahora de golpe
+    # pedidos de factura viejos (por ejemplo, de cuando estaba en pausa): no mandarlos de golpe.
+    # Con el disparo inmediato un pedido se procesa en minutos; si lleva más de 1 hora esperando, se vence.
     try:
-        patch("facturas_cola", {"estado": "eq.pendiente", "creado": "lt." + iso(ahora() - timedelta(days=1))},
-              {"estado": "error", "detalle": "Pedido vencido (más de 1 día). Volvé a tocar 🧾.", "procesado": iso(ahora())})
+        patch("facturas_cola", {"estado": "eq.pendiente", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
+              {"estado": "error", "detalle": "Pedido vencido (más de 1 hora esperando). Volvé a tocar 🧾.", "procesado": iso(ahora())})
     except requests.HTTPError:
         pass
 

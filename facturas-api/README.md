@@ -21,9 +21,9 @@ más reciente de los últimos 120 días y baja el PDF original ("Imprimir"). Est
 1. **Probar (sin molestar al médico):** en la app tocar 🧾 Factura en un médico. Después, en GitHub → Actions →
    *Enviar facturas ARCA…* → **Run workflow** → tildar **Probar factura** → Run. El PDF llega al Gmail del sistema
    (`SMTP_USER`), no al médico. El resultado queda en el log y bajo el nombre del médico.
-2. **Activar:** GitHub → Settings → Secrets and variables → Actions → pestaña **Variables** → *New repository variable*:
-   nombre `FACTURAS_ACTIVAS`, valor `true`. Para pausar, cambiarla a `false`.
-- Los pedidos 🧾 de más de 1 día que sigan pendientes se marcan como vencidos (no se mandan de golpe al activar).
+2. **Está prendido.** Para pausarlo: GitHub → Settings → Secrets and variables → Actions → pestaña **Variables** →
+   *New repository variable*: nombre `FACTURAS_ACTIVAS`, valor `false`.
+- Los pedidos 🧾 que lleven más de 1 hora pendientes se marcan como vencidos (no se mandan de golpe).
 - Si ARCA rechaza la clave, el pedido termina con error y no reintenta (ARCA bloquea la clave fiscal tras varios intentos).
 
 ## Notas
