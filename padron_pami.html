@@ -506,7 +506,7 @@ async function actualizarPadron() {
       const { error } = await db.from('padron_cola').insert({ id, medico_id: String(medicoActivo.id), estado: 'pendiente' });
       if (error) throw error;
     }
-    toast('🔄 Pedido en cola. En 5 a 10 minutos se actualiza el padrón (podés cerrar la página).');
+    toast('🔄 Pedido en cola. En unos minutos se actualiza el padrón (podés cerrar la página).');
     esperarPedidoPadron(id, btn);
   } catch (e) {
     restaurarBotonPadron(btn);
