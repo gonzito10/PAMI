@@ -1,10 +1,40 @@
-"""Descarga la ÚLTIMA factura emitida de un CUIT en ARCA (Mis Comprobantes) y la envía por mail.
-Las credenciales se usan solo en memoria; los archivos temporales se borran al terminar."""
+"""Descarga la ÚLTIMA factura emitida de un CUIT desde ARCA (Comprobantes en línea > Consultas) y la envía por mail.
+"Mis Comprobantes" solo lista los comprobantes (no da el PDF); "Comprobantes en línea" permite reimprimir el original.
+Las credenciales se usan solo en memoria; los archivos temporales se borran al terminar.
+El log de Actions puede ser público: solo se imprimen rutas, títulos y textos de botones, nunca CUIT, claves ni nombres."""
 import os, re, shutil, smtplib, tempfile
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
-from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+
+LOGIN = "https://auth.afip.gob.ar/contribuyente_/login.xhtml"
+DIAS = 120        # se busca la última factura dentro de los últimos 120 días
+
+
+class CredencialesInvalidas(ValueError):
+    pass
+
+
+def _ruta(u):
+    return re.sub(r"[?#].*$", "", u or "")
+
+
+def _describir(page, cuit=""):
+    """Para el log: ruta, título, frames y textos de links/botones (se tapa cualquier número largo)."""
+    tapar = lambda s: re.sub(r"\d{6,}", "#", s or "")[:60]
+    try:
+        print("  diag página:", _ruta(page.url), "| título:", tapar(page.title()))
+        print("  diag frames:", [_ruta(f.url) for f in page.frames][:8])
+        for f in page.frames:
+            textos = f.eval_on_selector_all(
+                "a, button, input[type=submit], input[type=button]",
+                "els => els.map(e => (e.id ? '#' + e.id + ' ' : '') + (e.value || e.innerText || e.title || '').trim())")
+            print("  diag clickeables en", _ruta(f.url) or "(principal)", ":", [tapar(t) for t in textos if t][:50])
+            inputs = f.eval_on_selector_all("input:not([type=hidden]), select",
+                                            "els => els.map(e => (e.id || e.name || '?') + ':' + (e.type || e.tagName))")
+            print("  diag campos:", inputs[:30])
+    except Exception as e:
+        print("  diag error:", type(e).__name__)
 
 
 def _fecha(txt):
@@ -12,56 +42,202 @@ def _fecha(txt):
     return datetime(int(m[3]), int(m[2]), int(m[1])) if m else datetime.min
 
 
-def descargar_ultima(cuit, clave, outdir: Path, dias=120):
-    desde = (date.today() - timedelta(days=dias)).strftime("%d/%m/%Y")
+def _click_texto(page, patron, timeout=15_000):
+    """Clickea el primer link/botón cuyo texto (o value, en los <input>) coincida con el patrón."""
+    rx = re.compile(patron, re.I)
+    for loc in (page.get_by_role("link", name=rx), page.get_by_role("button", name=rx)):
+        if loc.count():
+            loc.first.click(timeout=timeout); return True
+    inputs = page.locator("input[type=button], input[type=submit]")
+    for i in range(inputs.count()):
+        if rx.search(inputs.nth(i).get_attribute("value") or ""):
+            inputs.nth(i).click(timeout=timeout); return True
+    return False
+
+
+def _login(page, cuit, clave, paso):
+    from playwright.sync_api import TimeoutError as PWTimeout
+    paso[0] = "login"; print("  paso:", paso[0])
+    page.goto(LOGIN)
+    page.fill("#F1\\:username", cuit)
+    page.click("#F1\\:btnSiguiente")
+    try:
+        page.wait_for_selector("#F1\\:password", timeout=20_000)
+    except PWTimeout:
+        raise CredencialesInvalidas("ARCA no aceptó el CUIT. Verificalo antes de reintentar.")
+    page.fill("#F1\\:password", clave)
+    page.click("#F1\\:btnIngresar")
+    try:
+        page.wait_for_url(lambda u: "login.xhtml" not in u, timeout=40_000)
+    except PWTimeout:
+        # no reintentar: ARCA bloquea la clave fiscal después de varios intentos fallidos
+        raise CredencialesInvalidas("ARCA rechazó la Clave AFIP (o pidió un paso extra). Verificala antes de reintentar.")
+    page.wait_for_load_state("networkidle")
+
+
+def _abrir_rcel(ctx, page, paso):
+    """Desde el portal, abre "Comprobantes en línea" (se abre en otra pestaña)."""
+    paso[0] = "portal"; print("  paso:", paso[0])
+    page.wait_for_timeout(2000)
+    buscador = page.locator("#buscadorInput, input[placeholder*='uscador'], input[placeholder*='uscar']").first
+    if buscador.count():
+        buscador.fill("Comprobantes en línea")
+        page.wait_for_timeout(1500)
+    destino = page.get_by_text(re.compile(r"comprobantes en l[ií]nea", re.I)).first
+    if not destino.count():
+        _describir(page)
+        raise ValueError("No se encontró 'Comprobantes en línea' en el portal de ARCA (¿el médico tiene el servicio adherido?).")
+    with ctx.expect_page(timeout=45_000) as nueva:
+        destino.click()
+    rcel = nueva.value
+    rcel.set_default_timeout(30_000)
+    rcel.wait_for_load_state("networkidle")
+    return rcel
+
+
+def _elegir_persona(rcel, paso):
+    """Pantalla "Seleccione la persona a representar": toma la primera (el propio médico)."""
+    paso[0] = "persona"; print("  paso:", paso[0])
+    botones = rcel.locator("input.btn_empresa, input[type=button][value]")
+    if "index_bis" in rcel.url or rcel.get_by_text(re.compile("persona a representar", re.I)).count():
+        if botones.count():
+            botones.first.click()
+            rcel.wait_for_load_state("networkidle")
+
+
+def _consultar_y_descargar(rcel, outdir: Path, paso):
+    from playwright.sync_api import TimeoutError as PWTimeout
+    paso[0] = "consultas"; print("  paso:", paso[0])
+    link = rcel.locator("#btn_consultas, a:has-text('Consultas')").first
+    if not link.count():
+        _describir(rcel)
+        raise ValueError("No apareció el menú 'Consultas' en Comprobantes en línea.")
+    link.click(); rcel.wait_for_load_state("networkidle")
+
+    paso[0] = "filtro"; print("  paso:", paso[0])
+    desde = (date.today() - timedelta(days=DIAS)).strftime("%d/%m/%Y")
     hasta = date.today().strftime("%d/%m/%Y")
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        ctx = browser.new_context(accept_downloads=True)
-        page = ctx.new_page(); page.set_default_timeout(30_000)
+    # los campos de fecha suelen llamarse fed / feh; si no, el primer y segundo campo de texto con fecha
+    campos = rcel.locator("#fed, #feh, input[name='fed'], input[name='feh']")
+    if campos.count() >= 2:
+        rcel.evaluate("""([d, h]) => {
+            for (const [sel, v] of [['#fed, [name=fed]', d], ['#feh, [name=feh]', h]]) {
+                const e = document.querySelector(sel); if (e) { e.removeAttribute('readonly'); e.value = v;
+                e.dispatchEvent(new Event('change', {bubbles: true})); }
+            }}""", [desde, hasta])
+    else:
+        print("  aviso: no se encontraron los campos de fecha esperados; se busca con los valores por defecto")
+    if not _click_texto(rcel, r"^\s*buscar\s*$"):
+        _describir(rcel)
+        raise ValueError("No se encontró el botón 'Buscar' en Consultas.")
+    rcel.wait_for_load_state("networkidle")
 
-        page.goto("https://auth.afip.gob.ar/contribuyente_/login.xhtml")
-        page.fill("#F1\\:username", cuit); page.click("#F1\\:btnSiguiente")
-        page.fill("#F1\\:password", clave); page.click("#F1\\:btnIngresar")
-        page.wait_for_load_state("networkidle")
-        if "login" in page.url:
-            raise ValueError("CUIT o clave fiscal incorrectos")
+    paso[0] = "resultados"; print("  paso:", paso[0])
+    try:
+        rcel.wait_for_selector("table tr:has(td)", timeout=30_000)
+    except PWTimeout:
+        _describir(rcel)
+        raise ValueError("No hay facturas emitidas en Comprobantes en línea en los últimos %d días." % DIAS)
+    filas = rcel.locator("table tr:has(td)")
+    n = filas.count()
+    con_fecha = [i for i in range(n) if _fecha(filas.nth(i).inner_text()) != datetime.min]
+    if not con_fecha:
+        _describir(rcel)
+        raise ValueError("No hay facturas emitidas en Comprobantes en línea en los últimos %d días." % DIAS)
+    # la de fecha más reciente; en empate, la de número más alto (aparece primero o último según el orden de ARCA)
+    def clave_orden(i):
+        t = filas.nth(i).inner_text()
+        nums = [int(x) for x in re.findall(r"\b\d{1,8}\b", re.sub(r"\d{2}/\d{2}/\d{4}", "", t))]
+        return (_fecha(t), max(nums) if nums else 0)
+    fila = filas.nth(max(con_fecha, key=clave_orden))
+    print("  filas encontradas:", len(con_fecha))
 
-        with ctx.expect_page() as nueva:
-            page.get_by_placeholder("Buscador").fill("Mis Comprobantes")
-            page.get_by_text("Mis Comprobantes", exact=False).first.click()
-        mc = nueva.value; mc.wait_for_load_state("networkidle")
-
-        mc.get_by_text("Emitidos", exact=False).first.click(); mc.wait_for_load_state("networkidle")
-        mc.fill("#fechaEmision", f"{desde} - {hasta}"); mc.click("#buscarComprobantes")
-        mc.wait_for_selector("table tbody tr")
-
-        filas = mc.locator("table tbody tr"); n = filas.count()
-        if n == 0:
-            raise ValueError("No hay facturas emitidas en los últimos %d días" % dias)
-        # fila con la fecha de emisión más reciente (en empate, la última del listado)
-        mejor = max(range(n), key=lambda i: (_fecha(filas.nth(i).inner_text()), i))
-        with mc.expect_download(timeout=30_000) as d:
-            filas.nth(mejor).locator("[title*='Ver'], a:has-text('Ver'), button:has-text('Ver')").first.click()
-        pdf = outdir / d.value.suggested_filename
-        d.value.save_as(pdf)
-        browser.close()
+    paso[0] = "pdf"; print("  paso:", paso[0])
+    pdf = _bajar_pdf(rcel, fila, outdir)
+    if not pdf:
+        # algunas versiones piden entrar al detalle ("Ver") y recién ahí "Imprimir"
+        ver = fila.locator("input[value*='Ver' i], a:has-text('Ver'), button:has-text('Ver'), [title*='Ver' i]").first
+        if ver.count():
+            ver.click(); rcel.wait_for_load_state("networkidle")
+            pdf = _bajar_pdf(rcel, rcel.locator("body"), outdir)
+    if not pdf:
+        _describir(rcel)
+        raise ValueError("Se encontró la factura pero ARCA no entregó el PDF.")
     return pdf
 
 
-def enviar(pdf: Path, mail_to, nombre):
+def _bajar_pdf(page, contenedor, outdir: Path):
+    """Clickea "Imprimir" y captura el PDF, venga como descarga, como pestaña nueva o como respuesta."""
+    from playwright.sync_api import TimeoutError as PWTimeout
+    boton = contenedor.locator("input[value*='Imprimir' i], a:has-text('Imprimir'), button:has-text('Imprimir'), "
+                               "[title*='Imprimir' i], [onclick*='imprimir' i]").first
+    if not boton.count():
+        return None
+    ctx = page.context
+    capturado = {}
+
+    def respuesta(r):
+        try:
+            if "pdf" in (r.headers.get("content-type") or "").lower() and "datos" not in capturado:
+                capturado["datos"] = r.body()
+        except Exception:
+            pass
+    ctx.on("response", respuesta)
+    try:
+        try:
+            with page.expect_download(timeout=30_000) as d:
+                boton.click()
+            destino = outdir / (d.value.suggested_filename or "factura.pdf")
+            d.value.save_as(destino)
+            return destino
+        except PWTimeout:
+            page.wait_for_timeout(3000)
+        if capturado.get("datos", b"").startswith(b"%PDF"):
+            destino = outdir / "factura.pdf"
+            destino.write_bytes(capturado["datos"])
+            return destino
+        return None
+    finally:
+        ctx.remove_listener("response", respuesta)
+
+
+def descargar_ultima(cuit, clave, outdir: Path):
+    from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        paso = ["inicio"]; page = None; rcel = None
+        try:
+            ctx = browser.new_context(accept_downloads=True, timezone_id="America/Argentina/Buenos_Aires", locale="es-AR")
+            page = ctx.new_page(); page.set_default_timeout(30_000)
+            page.on("dialog", lambda d: (print("  diálogo de ARCA:", re.sub(r"\d{6,}", "#", d.message)[:150]), d.accept()))
+            _login(page, cuit, clave, paso)
+            rcel = _abrir_rcel(ctx, page, paso)
+            rcel.on("dialog", lambda d: (print("  diálogo de ARCA:", re.sub(r"\d{6,}", "#", d.message)[:150]), d.accept()))
+            _elegir_persona(rcel, paso)
+            return _consultar_y_descargar(rcel, outdir, paso)
+        except PWTimeout:
+            _describir(rcel or page) if (rcel or page) else None
+            raise ValueError(f"ARCA no respondió a tiempo (paso: {paso[0]}). Reintentá más tarde.")
+        finally:
+            browser.close()
+
+
+def enviar(pdf: Path, mail_to, nombre, smtp_conectar):
     msg = EmailMessage()
-    msg["From"] = os.environ["SMTP_USER"]; msg["To"] = mail_to
-    msg["Subject"] = "Factura PAMI - " + (nombre or "")
-    msg.set_content(f"Hola {nombre or ''}, te adjunto tu última factura.")
+    msg["From"] = os.environ["SMTP_USER"].strip(); msg["To"] = mail_to
+    msg["Subject"] = "Última factura emitida · " + (nombre or "")
+    msg.set_content("Estimado/a %s,\n\nAdjunto la última factura emitida en ARCA.\n\nSaludos." % (nombre or ""))
     msg.add_attachment(pdf.read_bytes(), maintype="application", subtype="pdf", filename=pdf.name)
-    with smtplib.SMTP(os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT", 587))) as s:
-        s.starttls(); s.login(os.environ["SMTP_USER"], os.environ["SMTP_PASS"]); s.send_message(msg)
+    with smtp_conectar() as s:
+        s.send_message(msg)
 
 
-def procesar(cuit, clave, mail_to, nombre):
+def procesar(cuit, clave, mail_to, nombre, smtp_conectar):
     tmp = Path(tempfile.mkdtemp(prefix="arca_"))
     try:
-        enviar(descargar_ultima(cuit, clave, tmp), mail_to, nombre)
+        pdf = descargar_ultima(cuit, clave, tmp)
+        if not pdf.read_bytes()[:4] == b"%PDF":
+            raise ValueError("El archivo que entregó ARCA no es un PDF.")
+        enviar(pdf, mail_to, nombre, smtp_conectar)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

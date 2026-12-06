@@ -9,6 +9,10 @@ on:
         description: "Reintentar el último pedido de padrón que falló"
         type: boolean
         default: false
+      probar_factura:
+        description: "Probar factura: baja la factura del último pedido 🧾 y la manda al Gmail del sistema (no al médico)"
+        type: boolean
+        default: false
       probar_mail:
         description: "Probar el login de Gmail (sin enviar nada)"
         type: boolean
@@ -34,6 +38,8 @@ jobs:
       SMTP_PASS: ${{ secrets.SMTP_PASS }}
       REINTENTAR_PADRON: ${{ inputs.reintentar_padron }}
       PROBAR_MAIL: ${{ inputs.probar_mail }}
+      PROBAR_FACTURA: ${{ inputs.probar_factura }}
+      FACTURAS_ACTIVAS: ${{ vars.FACTURAS_ACTIVAS }}   # Settings > Secrets and variables > Actions > Variables
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

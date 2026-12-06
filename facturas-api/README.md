@@ -15,8 +15,19 @@ Si no hay pedidos, termina en segundos y no instala nada.
 3. **GitHub → Actions:** habilitar los workflows si lo pide. Para probar sin esperar: *Enviar facturas ARCA → Run workflow*.
 4. En la app: cargar el CUIT del médico (menú ⋯ → Editar) y tocar 🧾 Factura.
 
+## Última factura de ARCA: prueba y activación
+El robot entra a ARCA con el CUIT y la Clave AFIP del médico, abre **Comprobantes en línea > Consultas**, busca la factura
+más reciente de los últimos 120 días y baja el PDF original ("Imprimir"). Está **apagado** hasta que se active.
+1. **Probar (sin molestar al médico):** en la app tocar 🧾 Factura en un médico. Después, en GitHub → Actions →
+   *Enviar facturas ARCA…* → **Run workflow** → tildar **Probar factura** → Run. El PDF llega al Gmail del sistema
+   (`SMTP_USER`), no al médico. El resultado queda en el log y bajo el nombre del médico.
+2. **Activar:** GitHub → Settings → Secrets and variables → Actions → pestaña **Variables** → *New repository variable*:
+   nombre `FACTURAS_ACTIVAS`, valor `true`. Para pausar, cambiarla a `false`.
+- Los pedidos 🧾 de más de 1 día que sigan pendientes se marcan como vencidos (no se mandan de golpe al activar).
+- Si ARCA rechaza la clave, el pedido termina con error y no reintenta (ARCA bloquea la clave fiscal tras varios intentos).
+
 ## Notas
-- Demora típica: 5 a 10 minutos desde que se toca el botón.
+- Demora típica: 3 a 5 minutos desde que se toca el botón.
 - GitHub desactiva los workflows programados si el repo está 60 días sin actividad: hay que reactivarlos en Actions.
 - Los logs del workflow son públicos si el repo es público: el script no imprime claves, CUITs ni mails.
 - Un médico no puede recibir dos facturas en menos de 10 minutos (anti-abuso).
