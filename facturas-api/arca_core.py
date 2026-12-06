@@ -77,7 +77,7 @@ def _login(page, cuit, clave, paso):
     page.fill("#F1\\:password", clave)
     page.click("#F1\\:btnIngresar")
     try:
-        page.wait_for_url(lambda u: "login.xhtml" not in u, timeout=40_000)
+        page.wait_for_url(lambda u: "auth.afip.gob.ar" not in u, timeout=40_000)   # sale del login (va al portal)
     except PWTimeout:
         # no reintentar: ARCA bloquea la clave fiscal después de varios intentos fallidos
         raise CredencialesInvalidas("ARCA rechazó la Clave AFIP (o pidió un paso extra). Verificala antes de reintentar.")
