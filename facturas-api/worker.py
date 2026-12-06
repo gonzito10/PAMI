@@ -32,13 +32,18 @@ def patch(tabla, filtros, cambios):
     r = requests.patch(f"{URL}/{tabla}", headers=H, params=filtros, json=cambios, timeout=30); r.raise_for_status(); return r.json()
 
 
-FACTURAS_ACTIVAS = os.environ.get("FACTURAS_ACTIVAS", "").lower() == "true"   # apagado hasta retomar ese sistema
+# Facturas: apagadas salvo que la variable del repo FACTURAS_ACTIVAS sea "true".
+# Modo prueba (Run workflow > "Probar factura"): toma solo el último pedido y manda el PDF al Gmail del sistema (SMTP_USER).
+FACTURAS_ACTIVAS = os.environ.get("FACTURAS_ACTIVAS", "").strip().lower() == "true"
+PROBAR_FACTURA = os.environ.get("PROBAR_FACTURA", "").lower() == "true"
 
 
 def pendientes():
-    if not FACTURAS_ACTIVAS:
+    if not (FACTURAS_ACTIVAS or PROBAR_FACTURA):
         return []
     try:
+        if PROBAR_FACTURA:
+            return get("facturas_cola", select="id,medico_id", estado="eq.pendiente", order="creado.desc", limit=1)
         return get("facturas_cola", select="id,medico_id", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
     except requests.HTTPError:        # la tabla todavía no existe (falta setup.sql): no frenar padrones ni mails
         print("aviso: no se pudo leer facturas_cola (¿falta ejecutar setup.sql?)")
@@ -251,6 +256,13 @@ def main():
             f.write(f"has_browser={'true' if nav else 'false'}\nhas_work={'true' if work else 'false'}\n")
         print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| mails =", mails); return
 
+    # pedidos de factura viejos (de cuando el sistema estaba en pausa): no mandarlos ahora de golpe
+    try:
+        patch("facturas_cola", {"estado": "eq.pendiente", "creado": "lt." + iso(ahora() - timedelta(days=1))},
+              {"estado": "error", "detalle": "Pedido vencido (más de 1 día). Volvé a tocar 🧾.", "procesado": iso(ahora())})
+    except requests.HTTPError:
+        pass
+
     # pedidos que quedaron "procesando" hace más de 1 hora (corrida interrumpida)
     for cola in ("facturas_cola", "padron_cola", "mails_cola"):
         try:
@@ -270,7 +282,13 @@ def main():
 
     import arca_core  # recién acá (necesita Playwright)
 
-    for p in pendientes():
+    if os.environ.get("HAY_NAVEGADOR", "true") != "true":
+        return
+    for i, p in enumerate(pendientes()):
+        if not hay_tiempo():
+            break
+        if i:
+            time.sleep(5)   # de a uno y con una pausa: no saturar ARCA
         # tomar el pedido (si otro proceso ya lo tomó, no devuelve filas)
         if not patch("facturas_cola", {"id": "eq." + p["id"], "estado": "eq.pendiente"}, {"estado": "procesando"}):
             continue
@@ -292,16 +310,27 @@ def main():
                 cuit = re.sub(r"\D", "", re.sub(r"^\s*up", "", m.get("usuario") or "", flags=re.I))[:11]
             if len(cuit) != 11: cerrar("error", "CUIT del médico inválido o vacío."); continue
             if not m.get("clave_afip"): cerrar("error", "El médico no tiene Clave AFIP."); continue
-            if "@" not in (m.get("mail") or ""): cerrar("error", "El médico no tiene mail válido."); continue
+            if PROBAR_FACTURA:
+                destino = os.environ["SMTP_USER"].strip()
+            elif "@" not in (m.get("mail") or ""):
+                cerrar("error", "El médico no tiene mail válido."); continue
+            else:
+                destino = m["mail"].strip()
 
-            arca_core.procesar(cuit, m["clave_afip"], m["mail"].strip(), m["nombre"])
-            patch("medicos", {"id": "eq." + p["medico_id"]}, {"factura_enviada_at": iso(ahora())})
-            cerrar("ok", "Factura enviada a " + m["mail"].strip())
+            arca_core.procesar(cuit, m["clave_afip"], destino, m["nombre"], smtp_conectar)
+            if PROBAR_FACTURA:
+                cerrar("ok", "Prueba: factura enviada al Gmail del sistema (no al médico).")
+            else:
+                patch("medicos", {"id": "eq." + p["medico_id"]}, {"factura_enviada_at": iso(ahora())})
+                cerrar("ok", "Factura enviada a " + destino)
             print("pedido", p["id"], "ok")
+        except smtplib.SMTPAuthenticationError:
+            cerrar("error", "Gmail rechazó el usuario o la contraseña de aplicación (secrets SMTP_USER / SMTP_PASS).")
+            print("pedido", p["id"], "error: Gmail rechazó el login")
         except ValueError as e:                      # errores esperados (clave incorrecta, sin facturas…)
-            cerrar("error", str(e)); print("pedido", p["id"], "error controlado")
+            cerrar("error", str(e)); print("pedido", p["id"], "error controlado:", re.sub(r"\d{6,}", "#", str(e)))
         except Exception as e:                       # no imprimir el detalle: puede contener datos sensibles
-            cerrar("error", "Error inesperado. Reintentá más tarde."); print("pedido", p["id"], "error:", type(e).__name__)
+            cerrar("error", "Error inesperado. Reintentá más tarde."); print("pedido", p["id"], "error:", type(e).__name__, re.sub(r"\d{6,}", "#", str(e).splitlines()[0] if str(e) else "")[:150])
 
 
 if __name__ == "__main__":
