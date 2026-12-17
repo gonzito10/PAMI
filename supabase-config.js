@@ -26,7 +26,13 @@ async function esAdmin() {
 
 function requireLogin() {
   return new Promise(async (resolve) => {
-    const { data: { session } } = await db.auth.getSession();
+    let { data: { session } } = await db.auth.getSession();
+    // La sesión guardada en el navegador puede ser de un usuario que ya se borró o cambió:
+    // confirmarla con el servidor antes de dejar pasar.
+    if (session) {
+      const { data: u, error: eu } = await db.auth.getUser();
+      if (eu || !u?.user) { await db.auth.signOut({ scope: 'local' }); session = null; }
+    }
     if (session && ES_RECUPERACION) return pedirNuevaContrasena(resolve);
     if (session && await esAdmin()) { agregarBotonSalir(); return resolve(session); }
     if (session) await db.auth.signOut();
