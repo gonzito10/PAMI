@@ -2,6 +2,7 @@
 Mismos pasos que hacía la extensión de Chrome: login → Exportación → NUEVO → período anterior + Excel →
 ACEPTAR → BUSCAR → descargar el primer archivo. Las credenciales se usan solo en memoria."""
 import re
+from decimal import Decimal
 from html.parser import HTMLParser
 from xml.etree import ElementTree as ET
 
@@ -12,6 +13,10 @@ MOSTRAR_FILE = BASE + "/pami_nc/MovimientosAfiliados/mostrarFile.php"
 
 class CredencialesInvalidas(ValueError):
     pass
+
+
+class SinFacturacion(ValueError):
+    """El período pedido todavía no tiene facturación en Efectores."""
 
 
 def _describir(page):
@@ -44,6 +49,37 @@ def _click_exportacion(page):
     return page.url
 
 
+def _ingresar(page, usuario, contrasena):
+    """Login en Efectores. Un solo intento: Efectores puede bloquear la cuenta."""
+    from playwright.sync_api import TimeoutError as PWTimeout
+    page.goto(LOGIN)
+    page.fill("#c_usuario", usuario)
+    page.fill("#password", contrasena)
+    try:
+        with page.expect_navigation():
+            page.click("#ingresar")
+        page.wait_for_load_state("networkidle")
+    except PWTimeout:
+        pass
+    if "login.php" in page.url:
+        # no reintentar: Efectores puede bloquear la cuenta
+        raise CredencialesInvalidas("Usuario o contraseña de Efectores incorrectos. Verificalos antes de reintentar.")
+
+    # Aviso intermedio de Efectores (error_formulario.php con botón "continuar")
+    if "error_formulario" in page.url or page.locator("#continuar").count():
+        texto = re.sub(r"\s+", " ", page.inner_text("body"))[:300]
+        if page.locator("#continuar").count():
+            print("  aviso de Efectores después del login: se toca 'continuar'")
+            try:
+                with page.expect_navigation():
+                    page.click("#continuar")
+                page.wait_for_load_state("networkidle")
+            except PWTimeout:
+                pass
+        if "error_formulario" in page.url:
+            raise ValueError("Efectores mostró un aviso después del login: " + texto)
+
+
 def descargar(usuario, contrasena):
     """Devuelve (nombre_archivo, bytes) del padrón del período anterior."""
     from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
@@ -60,33 +96,7 @@ def descargar(usuario, contrasena):
                 print("  diálogo de Efectores:", re.sub(r"\s+", " ", d.message)[:200]); d.accept()
             page.on("dialog", _dialogo)
 
-            # 1. Login
-            page.goto(LOGIN)
-            page.fill("#c_usuario", usuario)
-            page.fill("#password", contrasena)
-            try:
-                with page.expect_navigation():
-                    page.click("#ingresar")
-                page.wait_for_load_state("networkidle")
-            except PWTimeout:
-                pass
-            if "login.php" in page.url:
-                # no reintentar: Efectores puede bloquear la cuenta
-                raise CredencialesInvalidas("Usuario o contraseña de Efectores incorrectos. Verificalos antes de reintentar.")
-
-            # Aviso intermedio de Efectores (error_formulario.php con botón "continuar")
-            if "error_formulario" in page.url or page.locator("#continuar").count():
-                texto = re.sub(r"\s+", " ", page.inner_text("body"))[:300]
-                if page.locator("#continuar").count():
-                    print("  aviso de Efectores después del login: se toca 'continuar'")
-                    try:
-                        with page.expect_navigation():
-                            page.click("#continuar")
-                        page.wait_for_load_state("networkidle")
-                    except PWTimeout:
-                        pass
-                if "error_formulario" in page.url:
-                    raise ValueError("Efectores mostró un aviso después del login: " + texto)
+            _ingresar(page, usuario, contrasena)
 
             paso[0] = "exportacion"; print("  paso:", paso[0])
             # 2. Exportación → 3. NUEVO
@@ -144,6 +154,169 @@ def descargar(usuario, contrasena):
         except PWTimeout:
             if page: _describir(page)
             raise ValueError(f"Efectores no respondió a tiempo (paso: {paso[0]}). Reintentá más tarde.")
+        finally:
+            browser.close()
+
+
+# ── Importe a facturar: Facturación (hb_prestadores.php) > tabla "Evolución de la liquidación" ──
+
+_MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+
+# Filas (textos de celdas) de las tablas que tienen la columna "Monto total liquidado". Ignora las tablas que solo contienen a otras.
+_JS_FILAS = r"""() => [...document.querySelectorAll('table')]
+  .filter(t => !t.querySelector('table') && /monto\s+total\s+liquidado/i.test(t.textContent) && /per[ií]odo/i.test(t.textContent))
+  .flatMap(t => [...t.rows].map(r => [...r.cells].map(c => c.textContent.replace(/\s+/g, ' ').trim())))"""
+
+_JS_SELECTS = r"""() => [...document.querySelectorAll('select')].map((s, i) => ({
+  i, nombre: s.id || s.name || '', multiple: s.multiple,
+  elegidas: [...s.selectedOptions].map(o => o.index),
+  opciones: [...s.options].map(o => ({texto: o.textContent.replace(/\s+/g, ' ').trim(), valor: o.value}))}))"""
+
+_JS_ELEGIR = """([i, indices]) => {
+  const s = document.querySelectorAll('select')[i];
+  [...s.options].forEach(o => { o.selected = indices.includes(o.index); });
+  s.dispatchEvent(new Event('change', {bubbles: true}));
+}"""
+
+
+def _periodo(texto):
+    """'12/2026', '202612', '2026-12' o 'Diciembre 2026' → '2026-12'. None si no es un período."""
+    t = (texto or "").strip().lower().replace("setiembre", "septiembre")
+    m = re.fullmatch(r"(\d{1,2})\s*[/-]\s*(20\d{2})", t)
+    if m: mes, anio = int(m[1]), m[2]
+    else:
+        m = re.fullmatch(r"(20\d{2})\s*[/-]?\s*(\d{2})", t)
+        if m: mes, anio = int(m[2]), m[1]
+        else:
+            m = re.fullmatch(r"([a-z]+)\s*(?:de |del |[/-])?\s*(20\d{2})", t)
+            if not m or m[1] not in _MESES: return None
+            mes, anio = _MESES.index(m[1]) + 1, m[2]
+    return f"{anio}-{mes:02d}" if 1 <= mes <= 12 else None
+
+
+def _monto(texto):
+    """'$ 3.870.000,00' → Decimal('3870000.00'). None si no tiene exactamente ese formato (mejor fallar que facturar mal)."""
+    t = re.sub(r"[\s$]", "", texto or "")
+    if not re.fullmatch(r"(\d{1,3}(\.\d{3})+|\d+),\d{2}", t): return None
+    return Decimal(t.replace(".", "").replace(",", "."))
+
+
+def leer_liquidaciones(filas):
+    """Filas de la tabla → {'2026-12': Decimal(...)}."""
+    montos = {}
+    for celdas in filas:
+        per = _periodo(celdas[0]) if len(celdas) >= 2 else None
+        if not per: continue
+        monto = _monto("".join(celdas[1:]))
+        if monto is None or montos.get(per, monto) != monto:
+            raise ValueError("No se pudo leer con seguridad el monto liquidado en Efectores.")
+        montos[per] = monto
+    return montos
+
+
+def _marco_facturacion(page):
+    """El marco (o la página) que tiene el filtro de Facturación."""
+    for _ in range(20):
+        for f in page.frames:
+            try:
+                if f.evaluate("() => /concepto/i.test(document.body.innerText) && document.querySelectorAll('select').length > 0"):
+                    return f
+            except Exception:      # marco recargándose
+                pass
+        page.wait_for_timeout(500)
+    return None
+
+
+def _filas_liquidacion(page):
+    filas = []
+    for f in page.frames:
+        try: filas += f.evaluate(_JS_FILAS)
+        except Exception: pass
+    return filas
+
+
+def _consultar_importe(page, periodo):
+    link = page.locator("a[href*='hb_prestadores.php']").first
+    if not link.count():
+        _describir(page)
+        raise ValueError("No se encontró la opción Facturación en el menú de Efectores.")
+    page.goto(link.evaluate("a => a.href"))
+    page.wait_for_load_state("networkidle")
+
+    marco = _marco_facturacion(page)
+    if not marco:
+        _describir(page)
+        raise ValueError("No se pudo abrir la pantalla de Facturación de Efectores.")
+    selects = marco.evaluate(_JS_SELECTS)
+    print("  diag filtros:", [(s["nombre"], len(s["opciones"]), "multiple" if s["multiple"] else "") for s in selects])
+
+    # Período: el control cuyas opciones son períodos
+    sel_periodo = None
+    for s in selects:
+        pers = [_periodo(o["texto"]) or _periodo(o["valor"]) for o in s["opciones"]]
+        if any(pers): sel_periodo = (s, pers); break
+    if sel_periodo:
+        s, pers = sel_periodo
+        if periodo not in pers:
+            raise SinFacturacion("El período todavía no tiene facturación en Efectores.")
+        marco.evaluate(_JS_ELEGIR, [s["i"], [pers.index(periodo)]])
+        page.wait_for_timeout(1000)              # por si al elegir el período se recarga el resto del filtro
+        page.wait_for_load_state("networkidle")
+        marco = _marco_facturacion(page) or marco
+        selects = marco.evaluate(_JS_SELECTS)
+
+    # Conceptos: "Todos" (o todas las opciones, si se pueden elegir varias)
+    conceptos = [s for s in selects if any(re.fullmatch(r"-*\s*tod[oa]s.*", o["texto"], re.I) for o in s["opciones"])
+                 and not any(_periodo(o["texto"]) for o in s["opciones"])]
+    con_nombre = [s for s in conceptos if "concepto" in s["nombre"].lower()]
+    conceptos = con_nombre or conceptos
+    if not conceptos:
+        _describir(page)
+        raise ValueError("No se pudieron seleccionar todos los conceptos en Efectores.")
+    for s in conceptos:
+        todos = next(i for i, o in enumerate(s["opciones"]) if re.fullmatch(r"-*\s*tod[oa]s.*", o["texto"], re.I))
+        if s["elegidas"] != [todos]:
+            marco.evaluate(_JS_ELEGIR, [s["i"], [todos]])
+
+    boton = marco.locator("input[type=button][value='BUSCAR' i], input[type=submit][value='BUSCAR' i]") \
+        .or_(marco.locator("button, a").filter(has_text=re.compile(r"^\s*buscar\s*$", re.I))).first
+    if not boton.count():
+        _describir(page)
+        raise ValueError("No se encontró el botón BUSCAR en Facturación de Efectores.")
+    boton.evaluate("b => b.click()")
+    page.wait_for_timeout(3000)
+    page.wait_for_load_state("networkidle")
+
+    montos = {}
+    for _ in range(15):          # la tabla puede tardar en dibujarse
+        montos = leer_liquidaciones(_filas_liquidacion(page))
+        if periodo in montos: break
+        page.wait_for_timeout(1000)
+    if montos.get(periodo):
+        return montos[periodo]
+    if periodo in montos or (montos and (sel_periodo or periodo > max(montos))):
+        raise SinFacturacion("El período todavía no tiene facturación en Efectores.")
+    _describir(page)
+    raise ValueError("Efectores no mostró el total liquidado de ese período.")
+
+
+def obtener_importe(usuario, contrasena, periodo):
+    """Total liquidado del período ('AAAA-MM'), con todos los conceptos. Solo consulta: no modifica nada en Efectores.
+    Lanza SinFacturacion si el período todavía no está liquidado."""
+    from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = None
+        try:
+            ctx = browser.new_context(timezone_id="America/Argentina/Buenos_Aires", locale="es-AR")
+            page = ctx.new_page(); page.set_default_timeout(30_000)
+            page.on("dialog", lambda d: d.accept())
+            _ingresar(page, usuario, contrasena)
+            return _consultar_importe(page, periodo)
+        except PWTimeout:
+            if page: _describir(page)
+            raise ValueError("Efectores no respondió a tiempo. Reintentá más tarde.")
         finally:
             browser.close()
 

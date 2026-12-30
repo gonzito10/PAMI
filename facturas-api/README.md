@@ -26,6 +26,13 @@ más reciente de los últimos 120 días y baja el PDF original ("Imprimir"). Est
 - Los pedidos 🧾 que lleven más de 1 hora pendientes se marcan como vencidos (no se mandan de golpe).
 - Si ARCA rechaza la clave, el pedido termina con error y no reintenta (ARCA bloquea la clave fiscal tras varios intentos).
 
+## Importe a facturar a PAMI (menú ⋯ → 💲 Importe a facturar)
+El usuario elige el período; el robot entra a Efectores → Facturación con el usuario del médico, busca con todos los conceptos y
+lee el total liquidado de ese período en la tabla "Evolución de la liquidación". Solo informa el monto: no emite ninguna factura.
+Si el período todavía no está liquidado, lo avisa.
+- **Activación (una sola vez):** Supabase → SQL Editor → pegar y ejecutar `facturas-api/setup_importes.sql`.
+- El importe queda en la tabla `importes_cola` y nunca se escribe en el log de GitHub (es público).
+
 ## Notas
 - Demora típica: 3 a 5 minutos desde que se toca el botón.
 - GitHub desactiva los workflows programados si el repo está 60 días sin actividad: hay que reactivarlos en Actions.

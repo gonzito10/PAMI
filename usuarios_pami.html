@@ -167,6 +167,8 @@
   .bulk-item { display:flex; justify-content:space-between; gap:12px; background: var(--bg); border:1px solid var(--border); border-radius:8px; padding:9px 12px; font-size:13px; }
   .bulk-item .st { font-family: var(--mono); font-size: 12px; color: var(--text-muted); text-align:right; }
   .bulk-item .st.ok { color: var(--green); } .bulk-item .st.err { color: var(--danger); }
+  .importe-monto { font-family: var(--mono); font-size: 30px; font-weight: 600; color: var(--green); text-align: center; padding: 10px 0 22px; }
+  .importe-periodo { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 11px 13px; font-size: 16px; font-family: var(--sans); }
   /* modal de factura */
   .fac-resumen { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 20px; display: grid; gap: 8px; }
   .fac-resumen div { display: flex; justify-content: space-between; gap: 16px; font-size: 13.5px; }
@@ -294,6 +296,15 @@
     <button class="modal-close" onclick="cerrarFactura()">✕</button>
     <div class="modal-title"><span>🧾</span> Enviar última factura</div>
     <div id="facturaBody"></div>
+  </div>
+</div>
+
+<!-- IMPORTE A FACTURAR A PAMI -->
+<div class="modal-overlay" id="importeModal">
+  <div class="modal" style="max-width:460px">
+    <button class="modal-close" onclick="cerrarImporte()">✕</button>
+    <div class="modal-title"><span>💲</span> Importe a facturar a PAMI</div>
+    <div id="importeBody"></div>
   </div>
 </div>
 
@@ -470,6 +481,7 @@ async function cargarCola() {
     colaPorMedico = {};
     (c || []).forEach(x => { if (!colaPorMedico[x.medico_id]) colaPorMedico[x.medico_id] = x; });
   } catch(e) { colaPorMedico = {}; }
+  await cargarImportes();
   await cargarPadrones();
 }
 
@@ -496,7 +508,7 @@ function mailEnviadoAt(r) { const c = mailColaPorMedico[String(r.id)]; return c 
 let timerLote = null;
 function seguirLote() {
   clearTimeout(timerLote);
-  const hay = Object.values(padColaPorMedico).some(enCurso) || Object.values(mailColaPorMedico).some(enCurso);
+  const hay = Object.values(padColaPorMedico).some(enCurso) || Object.values(mailColaPorMedico).some(enCurso) || Object.values(importePorMedico).some(enCurso);
   if (hay) timerLote = setTimeout(async () => { await cargarCola(); render(); }, 20000);
   actualizarProgresoLote();
 }
@@ -528,7 +540,7 @@ function render(query) {
       tr.innerHTML = `
         <td class="chk-col"><label><input type="checkbox" class="chk" aria-label="Elegir" ${seleccion.has(String(r.id))?'checked':''} onchange="selUno('${r.id}', this.checked)"></label></td>
         <td class="row-num">${vi+1}</td>
-        <td class="td-name"><span class="nombre-link" title="Ver todos los datos" onclick="abrirDetalleMedico('${r.id}')">${hl(r.nombre||'', q)}</span>${estadoFactura(r)}${estadoPadron(r)}</td>
+        <td class="td-name"><span class="nombre-link" title="Ver todos los datos" onclick="abrirDetalleMedico('${r.id}')">${hl(r.nombre||'', q)}</span>${estadoFactura(r)}${estadoImporte(r)}${estadoPadron(r)}</td>
         <td class="td-mono">
           <div class="cell-copyable">
             <span>${hl((r.usuario||'').trim(), q)}</span>
@@ -825,6 +837,82 @@ function estadoFactura(r) {
   return '';
 }
 
+// ─── IMPORTE A FACTURAR A PAMI ────────────────────────────────────────────
+// El usuario elige el período; un pedido en importes_cola hace que GitHub Actions entre a Efectores >
+// Facturación y traiga el total liquidado. Por ahora solo se informa: no se emite ninguna factura.
+let importePorMedico = {};   // último pedido de cada médico
+let importeAbierto = 0;      // cambia al abrir o cerrar el recuadro: corta la espera anterior
+const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+const nombrePeriodo = (p) => { const [a, m] = p.split('-'); return `${MESES[m - 1]} ${a}`; };
+const pesos = (n) => Number(n).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
+
+async function cargarImportes() {
+  const { data: c, error } = await db.from('importes_cola').select('medico_id,periodo,estado,importe,detalle,creado').order('creado', { ascending: false }).limit(1000);
+  importePorMedico = {};
+  if (!error) (c || []).forEach(x => { if (!importePorMedico[x.medico_id]) importePorMedico[x.medico_id] = x; });
+}
+function estadoImporte(r) {
+  const c = importePorMedico[String(r.id)];
+  if (!c) return '';
+  const per = nombrePeriodo(c.periodo);
+  if (enCurso(c)) return `<span class="fac-estado">⏳ Consultando importe de ${per}…</span>`;
+  if (c.estado === 'ok') return `<span class="fac-estado ok">💲 ${per}: ${pesos(c.importe)}</span>`;
+  if (c.estado === 'sin_facturacion') return `<span class="fac-estado">💲 ${per}: sin facturación todavía</span>`;
+  return `<span class="fac-estado err" title="${escHtml(c.detalle||'')}">✖ Importe de ${per}: ${escHtml(c.detalle||'falló')}</span>`;
+}
+
+function cerrarImporte() { importeAbierto++; closeModal('importeModal'); }
+function abrirImporte(id) {
+  const r = data.find(x => String(x.id) === String(id));
+  if (!r) return;
+  const falta = faltaParaActualizar(r);
+  if (falta) { showToast('warn','⚠️','Falta cargar: ' + falta + ' (menú ⋯ → Editar)'); return; }
+  importeAbierto++;
+  const h = new Date(), opciones = [];
+  for (let i = 0; i < 24; i++) {
+    const d = new Date(h.getFullYear(), h.getMonth() - i, 1), p = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    opciones.push(`<option value="${p}" ${i === 1 ? 'selected' : ''}>${nombrePeriodo(p)}</option>`);
+  }
+  document.getElementById('importeBody').innerHTML = `
+    <div class="fac-resumen"><div><span>Médico</span><b>${escHtml(r.nombre||'')}</b></div></div>
+    <div class="form-group" style="margin-bottom:18px">
+      <label for="importePeriodo">Período a facturar</label>
+      <select id="importePeriodo" class="importe-periodo">${opciones.join('')}</select>
+    </div>
+    <div class="confirm-text">Se consulta en Efectores el total liquidado del período, con todos los conceptos. No se emite ninguna factura.</div>
+    <div class="modal-footer" style="margin-top:0">
+      <button class="btn btn-ghost" onclick="cerrarImporte()">Cancelar</button>
+      <button class="btn btn-success" onclick="consultarImporte('${r.id}')">💲 Consultar importe</button>
+    </div>`;
+  openModal('importeModal');
+}
+
+async function consultarImporte(id) {
+  const periodo = document.getElementById('importePeriodo').value, per = nombrePeriodo(periodo);
+  const body = document.getElementById('importeBody'), turno = importeAbierto;
+  const pie = (otro) => `<div class="modal-footer" style="margin-top:0">${otro ? `<button class="btn btn-ghost" onclick="abrirImporte('${id}')">Consultar otro período</button>` : ''}<button class="btn btn-ghost" onclick="cerrarImporte()">Cerrar</button></div>`;
+  const mostrar = (html, otro = true) => { if (turno === importeAbierto) body.innerHTML = html + pie(otro); };
+  const aviso = (icono, txt) => `<div class="fac-progreso"><div style="font-size:26px">${icono}</div><div>${escHtml(txt)}</div></div>`;
+
+  mostrar(`<div class="fac-progreso"><div class="spinner"></div><div>Consultando ${per} en Efectores. Tarda unos minutos. Podés cerrar este recuadro: el resultado queda debajo del nombre del médico.</div></div>`, false);
+  const { data: ped, error } = await db.from('importes_cola').insert({ medico_id: String(id), periodo, estado: 'pendiente' }).select('id').single();
+  if (error) {
+    mostrar(aviso('❌', /importes_cola|relation|schema cache/i.test(error.message) ? 'Falta ejecutar facturas-api/setup_importes.sql en Supabase.' : 'No se pudo pedir la consulta: ' + error.message));
+    return;
+  }
+  await cargarCola(); render();
+  while (turno === importeAbierto) {
+    await new Promise(ok => setTimeout(ok, 5000));
+    const { data: c } = await db.from('importes_cola').select('estado,importe,detalle').eq('id', ped.id).maybeSingle();
+    if (!c || enCurso(c)) continue;      // sin respuesta (corte de red) o todavía en curso
+    if (c.estado === 'ok') mostrar(`<div class="confirm-text" style="text-align:center;margin:0">Total liquidado de ${per}</div><div class="importe-monto">${pesos(c.importe)}</div>`);
+    else if (c.estado === 'sin_facturacion') mostrar(aviso('ℹ️', `El período ${per} todavía no tiene facturación en Efectores.`));
+    else mostrar(aviso('❌', c.detalle || 'No se pudo obtener el importe.'));
+    await cargarCola(); render();
+    return;
+  }
+}
+
 // ─── PADRONES EN LOTE ─────────────────────────────────────────────────────
 // "Actualizar padrones": un pedido por médico en padron_cola; GitHub Actions entra a Efectores de a uno.
 // "Enviar padrones": un pedido por médico en mails_cola (tipo padron_servidor); el servidor arma el Excel/PDF
@@ -935,13 +1023,14 @@ function abrirMenu(ev, id) {
   m.innerHTML = `
     <div class="titulo solo-movil">${escHtml(medico ? medico.nombre : '')}</div>
     <button class="solo-movil" onclick="cerrarMenu();abrirDetalleMedico('${id}')">📇 Ver datos y claves</button>
+    <button onclick="cerrarMenu();abrirImporte('${id}')">💲 Importe a facturar</button>
     <button onclick="cerrarMenu();loginEfectores('${id}')">🔐 Ingresar a Efectores</button>
     <button onclick="cerrarMenu();ingresarArca('${id}')">🏛️ Ingresar a ARCA</button>
     <button onclick="cerrarMenu();openEdit('${id}')">✏️ Editar</button>
     <hr>
     <button class="danger" onclick="cerrarMenu();openDelete('${id}')">🗑️ Eliminar</button>`;
   const rc = ev.currentTarget.getBoundingClientRect();
-  m.style.top = Math.min(rc.bottom + 4, window.innerHeight - 150) + 'px';
+  m.style.top = Math.min(rc.bottom + 4, window.innerHeight - 240) + 'px';
   m.style.left = Math.max(8, rc.right - 190) + 'px';
   m.classList.add('open');
 }
@@ -1124,7 +1213,7 @@ function openModal(id) { document.getElementById(id).classList.add('active'); }
 function closeModal(id) { document.getElementById(id).classList.remove('active'); }
 // Los recuadros donde se cargan o confirman datos quedan fijos: solo se cierran
 // con Guardar/Cancelar (o la ✕), nunca por clickear afuera ni con Escape.
-const MODALES_FIJOS = new Set(['editModal', 'confirmModal', 'mailConfigModal', 'facturaModal']);
+const MODALES_FIJOS = new Set(['editModal', 'confirmModal', 'mailConfigModal', 'facturaModal', 'importeModal']);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeModal('detailModal');
   if (e.key === 'Enter' && document.getElementById('editModal').classList.contains('active')) saveRecord();

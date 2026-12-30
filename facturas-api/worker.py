@@ -1,4 +1,4 @@
-"""Procesa los pedidos pendientes de facturas_cola, padron_cola y mails_cola (lo lanza Supabase al crear un pedido).
+"""Procesa los pedidos pendientes de facturas_cola, padron_cola, importes_cola y mails_cola (lo lanza Supabase al crear un pedido).
 Por cada pedido: lee CUIT/clave/mail del médico en Supabase, baja su última factura emitida de ARCA
 y se la envía por mail. NO imprime datos sensibles (los logs de Actions son públicos si el repo es público).
 
@@ -64,6 +64,52 @@ def padrones_pendientes():
         except requests.HTTPError:        # columna o tabla que todavía no existe
             continue
     return []
+
+
+def importes_pendientes():
+    try:
+        return get("importes_cola", select="id,medico_id,periodo", estado="eq.pendiente", order="creado.asc", limit=MAX_POR_CORRIDA)
+    except requests.HTTPError:        # la tabla todavía no existe (falta setup_importes.sql)
+        return []
+
+
+def procesar_importes():
+    """Importe a facturar: entra a Efectores > Facturación y guarda el total liquidado del período pedido.
+    No factura nada. El importe nunca se imprime (log público). Devuelve cuántos pedidos tomó."""
+    lote = importes_pendientes()
+    if not lote or os.environ.get("HAY_NAVEGADOR", "true") != "true":
+        return 0
+    import efectores_core  # necesita Playwright
+
+    hechos = 0
+    for i, p in enumerate(lote):
+        if not hay_tiempo():
+            break
+        if not patch("importes_cola", {"id": "eq." + p["id"], "estado": "eq.pendiente"}, {"estado": "procesando"}):
+            continue
+        hechos += 1
+        if i:
+            time.sleep(3)   # de a uno y con una pausa: no saturar Efectores
+
+        def cerrar(estado, detalle, importe=None):
+            patch("importes_cola", {"id": "eq." + p["id"]},
+                  {"estado": estado, "detalle": detalle, "importe": importe, "procesado": iso(ahora())})
+
+        try:
+            m = (get("medicos", select="id,usuario,contrasena", id="eq." + p["medico_id"]) or [None])[0]
+            if not m: cerrar("error", "Médico no encontrado."); continue
+            if not (m.get("usuario") or "").strip(): cerrar("error", "El médico no tiene usuario de Efectores."); continue
+            if not m.get("contrasena"): cerrar("error", "El médico no tiene contraseña de Efectores."); continue
+
+            importe = efectores_core.obtener_importe(m["usuario"].strip(), m["contrasena"], p["periodo"])
+            cerrar("ok", None, str(importe)); print("importe", p["id"], "ok")
+        except efectores_core.SinFacturacion as e:
+            cerrar("sin_facturacion", str(e)); print("importe", p["id"], "sin facturación en el período")
+        except ValueError as e:                      # errores esperados; el texto puede venir de Efectores: no imprimirlo
+            cerrar("error", str(e)); print("importe", p["id"], "error controlado:", type(e).__name__)
+        except Exception as e:
+            cerrar("error", "Error inesperado. Reintentá más tarde."); print("importe", p["id"], "error:", type(e).__name__)
+    return hechos
 
 
 def encolar_mail_padron(medico_id, formatos):
@@ -223,7 +269,7 @@ def diagnostico_smtp():
 def diagnostico():
     """Solo para el log: a qué proyecto de Supabase apunta y qué tablas encuentra (sin datos de nadie)."""
     print("Supabase:", re.sub(r"^https?://([^.]+)\..*$", r"\1", os.environ["SUPABASE_URL"].strip()))
-    for t in ("padron_cola", "facturas_cola", "mails_cola", "padrones", "medicos"):
+    for t in ("padron_cola", "facturas_cola", "mails_cola", "importes_cola", "padrones", "medicos"):
         r = requests.get(f"{URL}/{t}", headers={**H, "Prefer": "count=exact"}, params={"select": "*", "limit": 0}, timeout=30)
         total = (r.headers.get("Content-Range") or "").split("/")[-1]
         print(f"  {t}: " + (f"ok ({total} filas)" if r.ok else f"ERROR {r.status_code}"))
@@ -268,10 +314,12 @@ def main():
         if os.environ.get("PROBAR_MAIL") == "true":
             diagnostico_smtp()
         fac, pad, mails = bool(pendientes()), bool(padrones_pendientes()), bool(mails_pendientes())
-        nav, work = fac or pad, fac or pad or mails
+        imp = bool(importes_pendientes())
+        nav = fac or pad or imp
+        work = nav or mails
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
             f.write(f"has_browser={'true' if nav else 'false'}\nhas_work={'true' if work else 'false'}\n")
-        print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| mails =", mails); return
+        print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| importes =", imp, "| mails =", mails); return
 
     # pedidos de factura viejos (por ejemplo, de cuando estaba en pausa): no mandarlos de golpe.
     # Con el disparo inmediato un pedido se procesa en minutos; si lleva más de 1 hora esperando, se vence.
@@ -282,7 +330,7 @@ def main():
         pass
 
     # pedidos que quedaron "procesando" hace más de 1 hora (corrida interrumpida)
-    for cola in ("facturas_cola", "padron_cola", "mails_cola"):
+    for cola in ("facturas_cola", "padron_cola", "mails_cola", "importes_cola"):
         try:
             patch(cola, {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
                   {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
@@ -292,6 +340,7 @@ def main():
     # vueltas hasta vaciar las colas (antes quedaban trabados los pedidos después del 10°)
     while hay_tiempo():
         hechos = procesar_mails()       # no necesita navegador
+        hechos += procesar_importes()   # antes que los padrones: hay alguien mirando la pantalla
         hechos += procesar_padrones()   # al terminar cada padrón puede encolar su mail: lo toma la vuelta siguiente
         if not hechos:
             break
