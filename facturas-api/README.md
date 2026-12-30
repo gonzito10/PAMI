@@ -31,6 +31,8 @@ El usuario elige el período; el robot entra a Efectores → Facturación con el
 lee el total liquidado de ese período en la tabla "Evolución de la liquidación". Solo informa el monto: no emite ninguna factura.
 Si el período todavía no está liquidado, lo avisa.
 - **Activación (una sola vez):** Supabase → SQL Editor → pegar y ejecutar `facturas-api/setup_importes.sql`.
+- **Varios médicos:** tildarlos en la lista → 💲 Importes a facturar → elegir el período → *Consultar*. Se consultan de a uno.
+  *Descargar PDF* arma la lista de los médicos elegidos con su importe y el total. Los importes quedan guardados por período.
 - El importe queda en la tabla `importes_cola` y nunca se escribe en el log de GitHub (es público).
 
 ## Notas
