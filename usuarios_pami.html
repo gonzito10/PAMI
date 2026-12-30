@@ -997,7 +997,6 @@ function textoImporte(r) {
   if (c.estado === 'sin_facturacion') return ['', 'sin facturación todavía'];
   return ['err', c.detalle || 'falló la consulta'];
 }
-const totalImportes = () => importesSel.reduce((t, r) => { const c = importeDe(r); return c && c.estado === 'ok' ? t + Math.round(Number(c.importe) * 100) : t; }, 0) / 100;
 
 function pintarImportes() {
   const cons = importesSel.filter(sePuedeConsultar);
@@ -1011,7 +1010,6 @@ function pintarImportes() {
     </div>
     <div class="fac-resumen">
       <div><span>Con importe</span><b>${conImporte} de ${importesSel.length}</b></div>
-      <div><span>Total</span><b>${pesos(totalImportes())}</b></div>
     </div>
     ${esperando ? `<div class="confirm-text" style="margin-bottom:16px">Consultando en Efectores de a un médico: faltan ${esperando}, unos ${Math.max(2, Math.ceil(esperando / 3) + 1)} min. Podés cerrar este recuadro y volver más tarde.</div>` : ''}
     <div class="modal-footer" style="margin-top:0;flex-wrap:wrap">
@@ -1039,28 +1037,21 @@ function pdfImportes() {
   if (!window.jspdf) { showToast('err', '❌', 'No se pudo cargar el generador de PDF. Revisá la conexión y recargá la página.'); return; }
   const periodo = document.getElementById('importesPeriodo').value, per = nombrePeriodo(periodo);
   const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
-  const sinImporte = importesSel.filter(r => (importeDe(r) || {}).estado !== 'ok').length;
   const estadoPdf = (r) => { const c = importeDe(r);
     return !c ? 'Sin consultar' : enCurso(c) ? 'En consulta' : c.estado === 'sin_facturacion' ? 'Sin facturación' : c.estado === 'ok' ? pesos(c.importe) : 'No se pudo consultar'; };
   doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text('Importes a facturar a PAMI', 14, 17);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(90);
   doc.text(`Período: ${per}   ·   Médicos: ${importesSel.length}   ·   Generado el ${new Date().toLocaleDateString('es-AR')}`, 14, 24);
   doc.autoTable({
-    startY: 30, margin: { left: 14, right: 14, bottom: 18 }, showFoot: 'lastPage', rowPageBreak: 'avoid',
+    startY: 30, margin: { left: 14, right: 14, bottom: 18 }, rowPageBreak: 'avoid',
     head: [['N°', 'Médico', 'CUIT', 'Importe a facturar']],
     body: importesSel.map((r, i) => [i + 1, (r.nombre||'').trim(), cuitDe(r), estadoPdf(r)]),
-    foot: [['', 'TOTAL', '', pesos(totalImportes())]],
     styles: { font: 'helvetica', fontSize: 9.5, cellPadding: 2.6 },
-    headStyles: { fillColor: [0, 87, 168], textColor: 255 }, footStyles: { fillColor: [232, 238, 247], textColor: 20, fontStyle: 'bold' },
+    headStyles: { fillColor: [0, 87, 168], textColor: 255 },
     alternateRowStyles: { fillColor: [246, 248, 252] },
     columnStyles: { 0: { cellWidth: 12, halign: 'right' }, 2: { cellWidth: 34 }, 3: { cellWidth: 48, halign: 'right' } },
-    didParseCell: (d) => { if (d.section !== 'body' && d.column.index === 3) d.cell.styles.halign = 'right'; },
+    didParseCell: (d) => { if (d.section === 'head' && d.column.index === 3) d.cell.styles.halign = 'right'; },
   });
-  if (sinImporte) {
-    let y = doc.lastAutoTable.finalY + 7;
-    if (y > 280) { doc.addPage(); y = 20; }
-    doc.setFontSize(9); doc.text(`El total no incluye ${sinImporte === 1 ? 'a 1 médico' : `a ${sinImporte} médicos`} sin importe.`, 14, y);
-  }
   const n = doc.getNumberOfPages();
   for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${i} de ${n}`, 196, 290, { align: 'right' }); }
   doc.save(`IMPORTES PAMI ${periodo}.pdf`);
