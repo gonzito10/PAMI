@@ -1,0 +1,169 @@
+/* ─── VERSIÓN CELULAR ─────────────────────────────────────────────────────────
+   La usan usuarios_pami.html, padron_pami.html y portal_padron.html. Va después de los estilos de cada
+   página. La misma condición está en app.js (MOVIL): si se cambia una, cambiar la otra. */
+.solo-movil { display: none !important; }
+
+/* Pantallas intermedias (tablet): que los botones del encabezado bajen de renglón en lugar de cortarse */
+@media (max-width: 1250px) {
+  .pagina-padron header { height: auto; min-height: 68px; padding-top: 10px; padding-bottom: 10px; gap: 10px; flex-wrap: wrap; }
+  .pagina-padron .header-right { flex-wrap: wrap; }
+}
+
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  :root { --nav: calc(62px + env(safe-area-inset-bottom)); }
+  .solo-movil { display: flex !important; }
+  .solo-escritorio { display: none !important; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: contain; padding-bottom: calc(var(--nav) + 12px); }
+  body:has(.modal-overlay.active), body:has(.modal-overlay.open), body:has(.row-menu.open) { overflow: hidden; }
+  button, a, label, select { touch-action: manipulation; }
+  /* con menos de 16px el iPhone hace zoom solo al tocar un campo */
+  input:not([type=checkbox]), select, #pami-login input { font-size: 16px !important; }
+  #pami-logout { display: none; }
+  #pami-login button { min-height: 46px; }
+  #pami-login a { padding: 8px; font-size: 14px; }
+
+  /* encabezado */
+  header { padding: calc(10px + env(safe-area-inset-top)) 16px 10px !important; height: auto !important; min-height: 0 !important; flex-wrap: nowrap !important; gap: 10px; }
+
+  /* recuadros: suben desde abajo, como en una app */
+  .modal-overlay { align-items: flex-end !important; padding: 0 !important; }
+  .modal-overlay .modal { width: 100%; max-width: 100% !important; max-height: 92vh; max-height: 92dvh; overflow-y: auto; overscroll-behavior: contain;
+    border-radius: 20px 20px 0 0; border-left: 0; border-right: 0; border-bottom: 0; animation: subir .22s ease-out; }
+  @keyframes subir { from { transform: translateY(100%); } to { transform: none; } }
+  .modal-close { min-width: 44px; min-height: 44px; }
+
+  /* ── Gestión de usuarios ── */
+  .pagina-usuarios .modal { padding: 24px 18px calc(20px + env(safe-area-inset-bottom)); }
+  .pagina-usuarios .modal-title { padding-right: 40px; margin-bottom: 18px; }
+  .pagina-usuarios .form-grid { grid-template-columns: 1fr; gap: 14px; }
+  .pagina-usuarios .modal-footer { flex-wrap: wrap; margin-top: 20px; }
+  .pagina-usuarios .modal-footer .btn { flex: 1; justify-content: center; min-height: 48px; font-size: 15px; }
+  .pagina-usuarios .lote-prog { flex-basis: 100%; }
+  .pagina-usuarios .bulk-item { flex-direction: column; gap: 2px; }
+  .pagina-usuarios .bulk-item .st { text-align: left; overflow-wrap: anywhere; }
+  .fac-resumen span:last-child { overflow-wrap: anywhere; text-align: right; }
+
+  .logo { gap: 10px; min-width: 0; }
+  .logo-icon { width: 34px; height: 34px; font-size: 17px; flex: none; }
+  .logo-text h1 { font-size: 16px; white-space: nowrap; }
+  .sync-dot:not(.off) + span { display: none; }
+  .logo-text p, .count-badge, .statusbar { display: none; }
+  .toolbar { padding: 0 16px 12px; border-bottom: 0; }
+  .toolbar > .btn { display: none; }
+  .toolbar .search-wrap { max-width: none; min-width: 0; }
+  .toolbar input { padding-top: 11px; padding-bottom: 11px; border-radius: 12px; }
+  .chips { flex-wrap: nowrap; overflow-x: auto; padding: 12px 16px 0; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; padding: 9px 14px; font-size: 13px; }
+
+  .table-wrap { padding: 12px 16px; overflow: visible; }
+  #mainTable, #mainTable tbody { display: block; min-width: 0; }
+  #mainTable thead { display: none; }
+  #mainTable tbody tr { display: grid; grid-template-columns: 44px 1fr; align-items: start; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px 12px 2px; margin-bottom: 10px; }
+  #mainTable tbody tr:has(.chk:checked) { border-color: var(--accent2); }
+  #mainTable tbody td { border: 0; padding: 0; max-width: none; box-shadow: none !important; }
+  #mainTable .row-num, #mainTable .td-pass { display: none; }
+  #mainTable .chk-col { grid-row: 1 / span 2; width: 44px; }
+  #mainTable .chk-col label { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-top: -9px; }
+  input.chk { width: 21px; height: 21px; }
+  #mainTable .td-name { font-size: 15.5px; min-width: 0; }
+  #mainTable .nombre-link { border: 0; display: inline-block; padding: 2px 0; }
+  #mainTable .td-mono { grid-column: 2; margin-top: 2px; }
+  #mainTable .td-mono .copy-btn { font-size: 15px; padding: 5px 10px; }
+  #mainTable .fac-estado { font-size: 12px; overflow-wrap: anywhere; }
+  #mainTable .actions-cell { grid-column: 1 / -1; width: auto; display: flex; gap: 8px; padding: 10px 0 0 12px; }
+  #mainTable .icon-btn { min-height: 44px; justify-content: center; border-color: var(--border); border-radius: 10px; }
+  #mainTable .icon-btn.pill { flex: 1; font-size: 14px; }
+  #mainTable .icon-btn.more { width: 48px; }
+  #mainTable .empty-row { display: block !important; }
+  #mainTable .empty-row td { display: block; padding: 32px 12px; }
+
+  .bulk-bar { left: 12px; right: 12px; bottom: calc(var(--nav) + 8px); transform: none; border-radius: 16px; padding: 12px; gap: 8px; }
+  .bulk-bar.show { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .bulk-bar > span { grid-column: 1 / 3; padding-left: 4px; }
+  .bulk-bar .btn { white-space: normal; justify-content: center; text-align: center; padding: 9px 6px; font-size: 12.5px; min-height: 44px; line-height: 1.25; }
+  .bulk-bar .btn-ghost { order: -1; min-height: 38px; }
+  .bulk-bar > span { order: -2; align-self: center; }
+  body:has(.bulk-bar.show) { padding-bottom: calc(var(--nav) + 140px); }
+
+  .row-menu { top: auto !important; left: 0 !important; right: 0; bottom: 0; border-radius: 20px 20px 0 0; border-width: 1px 0 0; max-height: 85vh; overflow-y: auto;
+    padding: 14px 10px calc(14px + env(safe-area-inset-bottom)); box-shadow: 0 0 0 100vmax rgba(0,0,0,.6) !important; animation: subir .2s ease-out; }
+  .row-menu button { min-height: 50px; font-size: 16px; padding: 12px 14px; gap: 14px; }
+  .row-menu .titulo { padding: 4px 14px 10px; font-weight: 600; font-size: 15px; color: var(--text); }
+
+  .toast { left: 16px; right: 16px; max-width: none; bottom: calc(var(--nav) + 12px); }
+
+  /* barra de abajo */
+  .nav-movil, .pagina-padron .header-right { position: fixed; left: 0; right: 0; bottom: 0; z-index: 140; height: var(--nav);
+    padding: 0 6px env(safe-area-inset-bottom); display: flex; align-items: stretch; }
+  .nav-movil { background: var(--surface); border-top: 1px solid var(--border); }
+  .nav-movil button { flex: 1; background: none; border: 0; color: var(--text-dim); font: 500 11.5px var(--sans); display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 4px; cursor: pointer; }
+  .nav-movil button:active { color: var(--accent); }
+  .nav-movil svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ── Padrón (administración y portal del médico) ── */
+  .header-brand { min-width: 0; gap: 10px; }
+  .header-brand > div:last-child { min-width: 0; }
+  .header-brand h1 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pagina-padron .header-brand .pami-badge { display: none; }
+  .btn-back { min-height: 42px; }
+  .pagina-padron header { box-shadow: none; }
+  .pagina-padron .header-right { background: #fff; border-top: 1px solid var(--border); gap: 6px; flex-wrap: nowrap; padding-top: 6px; padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
+  .pagina-padron .header-right > .btn, .pagina-padron .export-wrap { flex: 1 1 0; min-width: 0; }
+  .pagina-padron .header-right .btn { white-space: normal; justify-content: center; text-align: center; font-size: 11.5px; line-height: 1.25; padding: 4px; border-radius: 10px; transform: none !important; }
+  .pagina-padron .export-wrap .btn { width: 100%; height: 100%; }
+  .export-menu { position: fixed; left: 10px; right: 10px; top: auto; bottom: calc(var(--nav) + 8px); }
+  .export-menu button { min-height: 50px; font-size: 15px; }
+  .pagina-portal header .btn { min-height: 42px; padding: 8px 12px; font-size: 12.5px; }
+  .pagina-portal { --nav: env(safe-area-inset-bottom); }
+  .pagina-portal .export-menu { top: calc(66px + env(safe-area-inset-top)); bottom: auto; }
+
+  #medico-bar { padding: 10px 16px; gap: 6px 10px; }
+  .medico-nombre { flex-basis: 100%; }
+  .medico-padron-fecha { margin-left: 0; }
+  main { padding: 14px 16px; }
+  #dropzone, #sin-datos { padding: 36px 18px; }
+  #stats-bar { padding: 14px 16px; margin-bottom: 12px; }
+  .stat-group { width: 100%; flex-wrap: nowrap; justify-content: space-between; gap: 10px; }
+  .stat-value { font-size: 20px; }
+  .stat-label { font-size: 10px; letter-spacing: .3px; }
+  #stats-bar > div:last-child { display: none; }
+  #controls { padding: 12px; gap: 10px; }
+  #controls .search-wrap { flex-basis: 100%; }
+  #search-input { padding-top: 11px !important; padding-bottom: 11px !important; }
+  #controls .filter-group { flex: 1 1 40%; flex-direction: column; align-items: stretch; gap: 4px; font-size: 12px; }
+  #controls .filter-group select { width: 100%; min-height: 44px; }
+  #count-badge { align-self: end; margin-bottom: 8px; }
+  #footer-bar { display: none !important; }
+
+  #table-wrap { background: none; box-shadow: none; overflow: visible; }
+  .table-scroll { overflow: visible; }
+  #data-table, #data-table tbody { display: block; }
+  #data-table thead { display: none; }
+  #data-table tbody tr { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; align-items: center; background: var(--surface) !important;
+    border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; content-visibility: auto; contain-intrinsic-size: auto 96px; }
+  #data-table td { padding: 0; }
+  #data-table td:nth-child(3) { order: 1; font-size: 14.5px; }
+  #data-table td:nth-child(2) { order: 2; justify-self: end; }
+  #data-table td:nth-child(1) { order: 3; }
+  #data-table td:nth-child(6) { order: 4; justify-self: end; }
+  #data-table td:nth-child(5) { order: 5; }
+  #data-table td:nth-child(4) { display: none; }
+  #data-table td:nth-child(7) { order: 6; justify-self: end; }
+  #data-table td:nth-child(1)::before { content: 'Benef. '; }
+  #data-table td:nth-child(5)::before { content: 'Doc. '; }
+  #data-table td:nth-child(6)::before { content: 'Nac. '; }
+  #data-table td:nth-child(7)::before { content: 'Módulo '; }
+  #data-table td::before { font-size: 11px; color: var(--muted); }
+  .badge-modulo { width: auto; min-width: 22px; height: 22px; }
+
+  .modal-actions { padding: 0 18px calc(18px + env(safe-area-inset-bottom)); }
+  .modal-actions button { flex: 1; min-height: 48px; }
+  .modal-body { padding: 18px; }
+  .select-all-row { gap: 14px; }
+  .link-btn { min-height: 36px; font-size: 13px; }
+  #toast { left: 16px; right: 16px; max-width: none; bottom: calc(var(--nav) + 12px); }
+}

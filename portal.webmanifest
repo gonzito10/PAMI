@@ -1,0 +1,16 @@
+{
+  "id": "portal_padron.html",
+  "name": "Portal de Padrón · PAMI",
+  "short_name": "Mi padrón",
+  "lang": "es-AR",
+  "start_url": "portal_padron.html",
+  "scope": "portal_padron.html",
+  "display": "standalone",
+  "background_color": "#003d94",
+  "theme_color": "#003d94",
+  "icons": [
+    { "src": "app-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "app-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "app-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

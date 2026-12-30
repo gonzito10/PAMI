@@ -2,7 +2,12 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#171b26">
+<meta name="apple-mobile-web-app-title" content="PAMI">
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>Gestión de Usuarios PAMI</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap');
@@ -96,6 +101,9 @@
   .detail-row .detail-value { font-size: 14px; color: var(--text); word-break: break-word; }
   .detail-row .detail-value.mono { font-family: var(--mono); font-size: 13px; }
   .detail-row .detail-value.empty { color: var(--text-muted); font-style: italic; }
+  .detail-row.con-copia { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+  .detail-row.con-copia > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .detail-row.con-copia .btn { flex: none; padding: 8px 14px; }
   .td-mono { font-family: var(--mono); font-size: 12.5px; color: var(--accent2); }
   .td-pass { font-family: var(--mono); font-size: 12.5px; position: relative; }
   .pass-mask { letter-spacing: 3px; color: var(--text-muted); cursor: pointer; user-select: none; }
@@ -166,14 +174,6 @@
   .fac-progreso { display: flex; align-items: center; gap: 14px; padding: 18px 4px; color: var(--text-dim); font-size: 14px; line-height: 1.5; }
   .spinner { width: 22px; height: 22px; border: 3px solid var(--border); border-top-color: var(--accent2); border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  @media (max-width: 700px) {
-    .table-wrap { padding: 12px; } .modal { padding: 22px; } .chips { padding: 12px 12px 0; } .icon-btn.pill { padding: 5px 7px; font-size: 11px; } .td-name { min-width: 0; }
-    table { min-width: 0; }
-    thead th:nth-child(2), tbody td:nth-child(2), thead th:nth-child(4), tbody td:nth-child(4), thead th:nth-child(5), tbody td:nth-child(5),
-    thead th:nth-child(6), tbody td:nth-child(6) { display: none; }
-    .actions-cell { width: auto; } tbody td { max-width: none; padding: 10px 8px; }
-    .bulk-bar { width: calc(100% - 24px); border-radius: 14px; flex-wrap: wrap; justify-content: center; }
-  }
   .empty-row td { text-align: center; padding: 48px; color: var(--text-muted); font-size: 14px; }
 
   .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.7); backdrop-filter: blur(4px); z-index: 200; align-items: center; justify-content: center; }
@@ -215,8 +215,9 @@
   .spinner { width: 36px; height: 36px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 </style>
+<link rel="stylesheet" href="movil.css">
 </head>
-<body>
+<body class="pagina-usuarios">
 
 <header>
   <div class="logo">
@@ -269,6 +270,14 @@
   <span id="statusLeft">Cargando...</span>
   <span>Datos en Supabase · <span id="lastSaved">—</span></span>
 </div>
+
+<!-- BARRA DE ABAJO (solo celular) -->
+<nav class="nav-movil solo-movil">
+  <button onclick="navInicio()"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.4c2.2.8 3.5 2.8 3.5 5.6"/></svg>Médicos</button>
+  <button onclick="openAdd()"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Agregar</button>
+  <button onclick="navSelTodos()"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8 12 3 3 5-6"/></svg>Elegir todos</button>
+  <button onclick="abrirMas(event)"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>Más</button>
+</nav>
 
 <!-- BARRA MASIVA -->
 <div class="bulk-bar" id="bulkBar">
@@ -353,6 +362,15 @@
 </div>
 
 <!-- CONFIRM DELETE -->
+<!-- INGRESO A EFECTORES / ARCA DESDE EL CELULAR -->
+<div class="modal-overlay" id="accesoModal">
+  <div class="modal" style="max-width:420px">
+    <button class="modal-close" onclick="closeModal('accesoModal')">✕</button>
+    <div class="modal-title"><span id="accesoTitulo"></span></div>
+    <div id="accesoBody"></div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="confirmModal">
   <div class="modal" style="max-width:420px">
     <div class="modal-title">🗑️ Eliminar registro</div>
@@ -402,6 +420,7 @@
 <!-- Supabase CDN -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-config.js"></script>
+<script src="app.js"></script>
 <script>
 // ─── STATE ───────────────────────────────────────────────────────────────────
 let data = [];
@@ -507,7 +526,7 @@ function render(query) {
     filtered.forEach((r, vi) => {
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td class="chk-col"><input type="checkbox" class="chk" ${seleccion.has(String(r.id))?'checked':''} onchange="selUno('${r.id}', this.checked)"></td>
+        <td class="chk-col"><label><input type="checkbox" class="chk" aria-label="Elegir" ${seleccion.has(String(r.id))?'checked':''} onchange="selUno('${r.id}', this.checked)"></label></td>
         <td class="row-num">${vi+1}</td>
         <td class="td-name"><span class="nombre-link" title="Ver todos los datos" onclick="abrirDetalleMedico('${r.id}')">${hl(r.nombre||'', q)}</span>${estadoFactura(r)}${estadoPadron(r)}</td>
         <td class="td-mono">
@@ -619,13 +638,51 @@ function abrirPadron(id) {
   if (!r || !r.usuario) { alert('Este registro no tiene usuario PAMI cargado.'); return; }
   const medico = { id: r.id, usuario: r.usuario.trim(), nombre: r.nombre, clave: r.contrasena, mail: r.mail, telefono: normalizarWhatsappAr(r.telefono) };
   sessionStorage.setItem('pami_medico_activo', JSON.stringify(medico));
-  window.open('padron_pami.html?u=' + encodeURIComponent(r.usuario.trim()), '_blank');
+  const url = 'padron_pami.html?u=' + encodeURIComponent(r.usuario.trim());
+  if (esMovil()) location.href = url; else window.open(url, '_blank');
+}
+
+// ─── INGRESO DESDE EL CELULAR ────────────────────────────────────────────────
+// En el celular normalmente no está el script de Tampermonkey: se muestran los datos para copiar y un botón
+// que abre el sitio. Si el script está instalado (deja una marca en la página), se ingresa solo como en la PC.
+function ingresoManual(marca) {
+  return (esMovil() || TACTIL.matches) && document.documentElement.dataset[marca] !== '1';
+}
+function filaDato(id, label, campo, valor, mono) {
+  const val = String(valor || '').trim();
+  return `<div class="detail-row con-copia"><div><label>${label}</label><span class="detail-value${mono ? ' mono' : ''}${val ? '' : ' empty'}">${escHtml(val || 'Sin cargar')}</span></div>${
+    val ? `<button class="btn btn-ghost" onclick="copiarDato('${id}','${campo}','${label}',this)">Copiar</button>` : ''}</div>`;
+}
+function copiarDato(id, campo, label, btn) {
+  const r = data.find(x => String(x.id) === String(id));
+  if (!r) return;
+  // sin recortar espacios en las claves: se copian tal cual están guardadas
+  const texto = campo === 'cuit' ? cuitDe(r) : /contrasena|clave_afip/.test(campo) ? String(r[campo] || '') : String(r[campo] || '').trim();
+  navigator.clipboard.writeText(texto).then(() => {
+    btn.textContent = '✔ Copiado';
+    setTimeout(() => { btn.textContent = 'Copiar'; }, 1800);
+  }).catch(() => showToast('warn', '⚠️', 'No se pudo copiar ' + label));
+}
+function abrirAcceso(titulo, id, datos, url, boton) {
+  const r = data.find(x => String(x.id) === String(id));
+  document.getElementById('accesoTitulo').textContent = titulo;
+  document.getElementById('accesoBody').innerHTML = `
+    <div class="confirm-text" style="margin-bottom:14px"><span class="confirm-name">${escHtml(r.nombre || '')}</span><br>Copiá cada dato y pegalo en el sitio. Podés ir y volver entre las dos pantallas.</div>
+    <div class="detail-grid">${datos.map(([label, campo, valor]) => filaDato(id, label, campo, valor, true)).join('')}</div>
+    <div class="modal-footer"><button class="btn btn-primary" id="accesoAbrir">${boton}</button></div>`;
+  document.getElementById('accesoAbrir').onclick = () => window.open(url, '_blank', 'noopener');
+  openModal('accesoModal');
 }
 
 // ─── LOGIN EFECTORES ─────────────────────────────────────────────────────────
 function loginEfectores(id) {
   const r = data.find(x => String(x.id) === String(id));
   if (!r || !r.usuario || !r.contrasena) { alert('Faltan usuario o contraseña.'); return; }
+  if (ingresoManual('efectoresAutologin')) {
+    abrirAcceso('🔐 Ingresar a Efectores', id, [['Usuario', 'usuario', r.usuario.trim()], ['Contraseña', 'contrasena', r.contrasena]],
+      'https://efectores.pami.org.ar/pami_efectores/login.php', 'Abrir Efectores');
+    return;
+  }
   // Con el script de Tampermonkey (herramientas/arca-autologin.user.js) los datos van en el fragmento (#), que no
   // se envía al servidor. Sin el script se usa "?", que es lo que lee la extensión vieja de Chrome.
   const sep = document.documentElement.dataset.efectoresAutologin === '1' ? '#' : '?';
@@ -643,6 +700,10 @@ function ingresarArca(id) {
   const cuit = r ? cuitDe(r) : '', clave = r ? (r.clave_afip||'').trim() : '';
   if (!cuit || !clave) { showToast('warn','⚠️','Faltan el CUIT o la Clave AFIP del médico.'); return; }
   const base = 'https://auth.afip.gob.ar/contribuyente_/login.xhtml';
+  if (ingresoManual('arcaAutologin')) {
+    abrirAcceso('🏛️ Ingresar a ARCA', id, [['CUIT', 'cuit', cuit], ['Clave AFIP', 'clave_afip', clave]], base, 'Abrir ARCA');
+    return;
+  }
   if (document.documentElement.dataset.arcaAutologin === '1') {
     window.open(base + '#_u=' + cuit + '&_p=' + encodeURIComponent(clave), '_blank', 'noopener');
     showToast('ok','🏛️','Ingresando a ARCA…');
@@ -659,6 +720,7 @@ function ingresarArca(id) {
 function aplicarTema(t) {
   document.documentElement.setAttribute('data-theme', t);
   const b = document.getElementById('btn-theme'); if (b) b.textContent = t === 'light' ? '🌙' : '☀️';
+  document.querySelector('meta[name=theme-color]').content = t === 'light' ? '#ffffff' : '#171b26';
 }
 function toggleTheme() {
   const t = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
@@ -869,7 +931,10 @@ function abrirMenu(ev, id) {
   ev.stopPropagation();
   let m = document.getElementById('rowMenu');
   if (!m) { m = document.createElement('div'); m.id = 'rowMenu'; m.className = 'row-menu'; document.body.appendChild(m); }
+  const medico = data.find(x => String(x.id) === String(id));
   m.innerHTML = `
+    <div class="titulo solo-movil">${escHtml(medico ? medico.nombre : '')}</div>
+    <button class="solo-movil" onclick="cerrarMenu();abrirDetalleMedico('${id}')">📇 Ver datos y claves</button>
     <button onclick="cerrarMenu();loginEfectores('${id}')">🔐 Ingresar a Efectores</button>
     <button onclick="cerrarMenu();ingresarArca('${id}')">🏛️ Ingresar a ARCA</button>
     <button onclick="cerrarMenu();openEdit('${id}')">✏️ Editar</button>
@@ -882,7 +947,34 @@ function abrirMenu(ev, id) {
 }
 function cerrarMenu() { const m = document.getElementById('rowMenu'); if (m) m.classList.remove('open'); }
 document.addEventListener('click', cerrarMenu);
-window.addEventListener('scroll', cerrarMenu, true);
+window.addEventListener('scroll', e => { if (!e.target.closest?.('.row-menu')) cerrarMenu(); }, true);
+
+// ─── BARRA DE ABAJO (celular) ─────────────────────────────────────────────
+function navInicio() {
+  document.getElementById('searchInput').value = '';
+  setFiltro('todos');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function navSelTodos() {
+  if (!filtered.length) return;
+  selTodos(!filtered.every(r => seleccion.has(String(r.id))));
+}
+function abrirMas(ev) {
+  ev.stopPropagation();
+  let m = document.getElementById('rowMenu');
+  if (!m) { m = document.createElement('div'); m.id = 'rowMenu'; m.className = 'row-menu'; document.body.appendChild(m); }
+  const claro = document.documentElement.getAttribute('data-theme') === 'light';
+  m.innerHTML = `
+    ${estaInstalada() ? '' : '<button onclick="cerrarMenu();instalarApp()">📲 Instalar en el celular</button>'}
+    <button onclick="cerrarMenu();toggleTheme()">${claro ? '🌙 Tema oscuro' : '☀️ Tema claro'}</button>
+    <button onclick="cerrarMenu();openMailConfig()">✉ Configurar mail</button>
+    <button onclick="cerrarMenu();completarCuits()">🆔 Completar CUIT</button>
+    <button onclick="cerrarMenu();document.getElementById('csv-import-input').click()">⬆ Importar CSV</button>
+    <button onclick="cerrarMenu();exportCSV()">⬇ Exportar CSV</button>
+    <hr>
+    <button class="danger" onclick="cerrarMenu();document.getElementById('pami-logout')?.click()">⎋ Salir</button>`;
+  m.classList.add('open');
+}
 
 // modal de envío
 let facturaBusy = false;
@@ -990,21 +1082,17 @@ function abrirDetalleMedico(id) {
   document.getElementById('detailNombre').textContent = r.nombre || 'Médico';
 
   const campos = [
-    { label: 'Usuario PAMI',   valor: r.usuario,    mono: true },
-    { label: 'Contraseña',     valor: r.contrasena, mono: true },
-    { label: 'Clave AFIP',     valor: r.clave_afip, mono: true },
-    { label: 'CUIT',           valor: cuitDe(r),    mono: true },
-    { label: 'Comp.',          valor: r.comp,       mono: false },
-    { label: 'Mail',           valor: r.mail,       mono: false },
-    { label: 'Teléfono',       valor: r.telefono,   mono: true },
+    { label: 'Usuario PAMI',   campo: 'usuario', valor: r.usuario,    mono: true },
+    { label: 'Contraseña',     campo: 'contrasena', valor: r.contrasena, mono: true },
+    { label: 'Clave AFIP',     campo: 'clave_afip', valor: r.clave_afip, mono: true },
+    { label: 'CUIT',           campo: 'cuit', valor: cuitDe(r),    mono: true },
+    { label: 'Comp.',          campo: 'comp', valor: r.comp,       mono: false },
+    { label: 'Mail',           campo: 'mail', valor: r.mail,       mono: false },
+    { label: 'Teléfono',       campo: 'telefono', valor: r.telefono,   mono: true },
   ];
 
   const grid = document.getElementById('detailGrid');
-  grid.innerHTML = campos.map(c => {
-    const val = (c.valor || '').trim();
-    const cls = 'detail-value' + (c.mono ? ' mono' : '') + (!val ? ' empty' : '');
-    return `<div class="detail-row"><label>${c.label}</label><span class="${cls}">${escHtml(val || 'Sin cargar')}</span></div>`;
-  }).join('');
+  grid.innerHTML = campos.map(c => filaDato(r.id, c.label, c.campo, c.valor, c.mono)).join('');
 
   openModal('detailModal');
 }
