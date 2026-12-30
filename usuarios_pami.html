@@ -286,6 +286,7 @@
   <span><b id="bulkN">0</b> seleccionados</span>
   <button class="btn btn-primary" onclick="abrirLote('actualizar')">🔄 Actualizar padrones</button>
   <button class="btn btn-primary" onclick="abrirLote('enviar')">✉ Enviar padrones</button>
+  <button class="btn btn-primary" onclick="abrirImportes()">💲 Importes a facturar</button>
   <button class="btn btn-success" onclick="abrirMasivo()">🧾 Enviar facturas</button>
   <button class="btn btn-ghost" onclick="selTodos(false)">Limpiar</button>
 </div>
@@ -305,6 +306,19 @@
     <button class="modal-close" onclick="cerrarImporte()">✕</button>
     <div class="modal-title"><span>💲</span> Importe a facturar a PAMI</div>
     <div id="importeBody"></div>
+  </div>
+</div>
+
+<!-- IMPORTES DE VARIOS MÉDICOS -->
+<div class="modal-overlay" id="importesModal">
+  <div class="modal" style="max-width:620px">
+    <button class="modal-close" onclick="cerrarImportes()">✕</button>
+    <div class="modal-title"><span>💲</span> Importes a facturar a PAMI</div>
+    <div class="form-group" style="margin-bottom:16px">
+      <label for="importesPeriodo">Período a facturar</label>
+      <select id="importesPeriodo" class="importe-periodo" onchange="refrescarImportes()"></select>
+    </div>
+    <div id="importesBody"></div>
   </div>
 </div>
 
@@ -430,6 +444,8 @@
 
 <!-- Supabase CDN -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 <script src="supabase-config.js"></script>
 <script src="app.js"></script>
 <script>
@@ -846,6 +862,15 @@ const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto'
 const nombrePeriodo = (p) => { const [a, m] = p.split('-'); return `${MESES[m - 1]} ${a}`; };
 const pesos = (n) => Number(n).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
 
+// Últimos 24 meses; queda elegido el mes anterior
+function opcionesPeriodo() {
+  const h = new Date();
+  return Array.from({ length: 24 }, (_, i) => {
+    const d = new Date(h.getFullYear(), h.getMonth() - i, 1), p = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return `<option value="${p}" ${i === 1 ? 'selected' : ''}>${nombrePeriodo(p)}</option>`;
+  }).join('');
+}
+
 async function cargarImportes() {
   const { data: c, error } = await db.from('importes_cola').select('medico_id,periodo,estado,importe,detalle,creado').order('creado', { ascending: false }).limit(1000);
   importePorMedico = {};
@@ -868,16 +893,11 @@ function abrirImporte(id) {
   const falta = faltaParaActualizar(r);
   if (falta) { showToast('warn','⚠️','Falta cargar: ' + falta + ' (menú ⋯ → Editar)'); return; }
   importeAbierto++;
-  const h = new Date(), opciones = [];
-  for (let i = 0; i < 24; i++) {
-    const d = new Date(h.getFullYear(), h.getMonth() - i, 1), p = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    opciones.push(`<option value="${p}" ${i === 1 ? 'selected' : ''}>${nombrePeriodo(p)}</option>`);
-  }
   document.getElementById('importeBody').innerHTML = `
     <div class="fac-resumen"><div><span>Médico</span><b>${escHtml(r.nombre||'')}</b></div></div>
     <div class="form-group" style="margin-bottom:18px">
       <label for="importePeriodo">Período a facturar</label>
-      <select id="importePeriodo" class="importe-periodo">${opciones.join('')}</select>
+      <select id="importePeriodo" class="importe-periodo">${opcionesPeriodo()}</select>
     </div>
     <div class="confirm-text">Se consulta en Efectores el total liquidado del período, con todos los conceptos. No se emite ninguna factura.</div>
     <div class="modal-footer" style="margin-top:0">
@@ -911,6 +931,139 @@ async function consultarImporte(id) {
     await cargarCola(); render();
     return;
   }
+}
+
+// ─── IMPORTES DE VARIOS MÉDICOS + PDF ─────────────────────────────────────
+// Para los médicos elegidos y un período: muestra los importes ya consultados, pone en cola los que faltan
+// y arma un PDF con todos. Se puede cerrar y volver más tarde: los importes quedan guardados.
+let importesSel = [];        // médicos elegidos al abrir el recuadro
+let importesRes = {};        // medico_id → resultado del período elegido
+let importesTurno = 0;       // cambia al abrir, cerrar o cambiar de período: descarta respuestas viejas
+let timerImportes = null;
+
+function cerrarImportes() { importesTurno++; clearTimeout(timerImportes); closeModal('importesModal'); }
+function abrirImportes() {
+  importesSel = data.filter(r => seleccion.has(String(r.id)))
+    .sort((a, b) => (a.nombre||'').trim().localeCompare((b.nombre||'').trim(), 'es'));
+  if (!importesSel.length) return;
+  document.getElementById('importesPeriodo').innerHTML = opcionesPeriodo();
+  openModal('importesModal');
+  refrescarImportes();
+}
+
+async function refrescarImportes() {
+  const turno = ++importesTurno, periodo = document.getElementById('importesPeriodo').value;
+  clearTimeout(timerImportes);
+  document.getElementById('importesBody').innerHTML = '<div class="fac-progreso"><div class="spinner"></div><div>Buscando importes guardados…</div></div>';
+  await leerImportes(turno, periodo);
+}
+
+async function leerImportes(turno, periodo) {
+  const ids = importesSel.map(r => String(r.id)), filas = [];
+  let error = null;
+  for (let i = 0; i < ids.length && !error; i += 100) {      // de a 100 médicos: no pasar el largo máximo de la dirección
+    const res = await db.from('importes_cola').select('medico_id,estado,importe,detalle,creado,procesado')
+      .eq('periodo', periodo).in('medico_id', ids.slice(i, i + 100)).order('creado', { ascending: false }).limit(1000);
+    error = res.error; filas.push(...(res.data || []));
+  }
+  if (turno !== importesTurno) return;
+  if (error) {
+    const falta = /importes_cola|relation|schema cache/i.test(error.message);
+    document.getElementById('importesBody').innerHTML = `<div class="confirm-text" style="color:var(--danger)">${escHtml(falta ? 'Falta ejecutar facturas-api/setup_importes.sql en Supabase.' : 'No se pudieron leer los importes: ' + error.message)}</div>
+      <div class="modal-footer" style="margin-top:0"><button class="btn btn-ghost" onclick="cerrarImportes()">Cerrar</button><button class="btn btn-primary" onclick="refrescarImportes()">Reintentar</button></div>`;
+    return;
+  }
+  importesRes = {};
+  filas.forEach(x => {         // vienen del más nuevo al más viejo: vale el último, salvo que haya fallado y haya un importe anterior
+    const y = importesRes[x.medico_id];
+    if (!y || (y.estado === 'error' && x.estado === 'ok')) importesRes[x.medico_id] = x;
+  });
+  pintarImportes();
+  if (Object.values(importesRes).some(enCurso)) timerImportes = setTimeout(() => leerImportes(turno, periodo), 8000);
+  else if (importesEnCurso) { importesEnCurso = false; await cargarCola(); render(); }
+}
+
+let importesEnCurso = false;   // hubo una tanda en marcha: al terminar se actualiza la lista de médicos
+const importeDe = (r) => importesRes[String(r.id)];
+// Con la contraseña rechazada no se reintenta en tanda (Efectores puede bloquear la cuenta): se corrige y se consulta desde ⋯
+const claveRechazada = (r) => { const c = importeDe(r); return !!c && c.estado === 'error' && /contraseña.*incorrect/i.test(c.detalle || ''); };
+const sePuedeConsultar = (r) => !faltaParaActualizar(r) && !enCurso(importeDe(r)) && !claveRechazada(r);
+function textoImporte(r) {
+  const c = importeDe(r);
+  if (c && enCurso(c)) return ['', c.estado === 'procesando' ? '🔄 consultando…' : '⏳ en cola'];
+  if (c && c.estado === 'ok') return ['ok', pesos(c.importe)];
+  if (faltaParaActualizar(r)) return ['err', 'falta ' + faltaParaActualizar(r)];
+  if (!c) return ['', 'sin consultar'];
+  if (c.estado === 'sin_facturacion') return ['', 'sin facturación todavía'];
+  return ['err', c.detalle || 'falló la consulta'];
+}
+const totalImportes = () => importesSel.reduce((t, r) => { const c = importeDe(r); return c && c.estado === 'ok' ? t + Math.round(Number(c.importe) * 100) : t; }, 0) / 100;
+
+function pintarImportes() {
+  const cons = importesSel.filter(sePuedeConsultar);
+  const faltan = cons.filter(r => (importeDe(r) || {}).estado !== 'ok');
+  const conImporte = importesSel.filter(r => (importeDe(r) || {}).estado === 'ok').length;
+  const esperando = importesSel.filter(r => enCurso(importeDe(r))).length;
+  const lista = document.querySelector('#importesBody .bulk-list'), scroll = lista ? lista.scrollTop : 0;
+  document.getElementById('importesBody').innerHTML = `
+    <div class="bulk-list">
+      ${importesSel.map(r => { const [cl, t] = textoImporte(r); return `<div class="bulk-item"><span>${escHtml((r.nombre||'').trim())}</span><span class="st ${cl}">${escHtml(t)}</span></div>`; }).join('')}
+    </div>
+    <div class="fac-resumen">
+      <div><span>Con importe</span><b>${conImporte} de ${importesSel.length}</b></div>
+      <div><span>Total</span><b>${pesos(totalImportes())}</b></div>
+    </div>
+    ${esperando ? `<div class="confirm-text" style="margin-bottom:16px">Consultando en Efectores de a un médico: faltan ${esperando}, unos ${Math.max(2, Math.ceil(esperando / 3) + 1)} min. Podés cerrar este recuadro y volver más tarde.</div>` : ''}
+    <div class="modal-footer" style="margin-top:0;flex-wrap:wrap">
+      ${faltan.length ? `<button class="btn btn-primary" onclick="consultarImportes(false)">💲 Consultar ${faltan.length} en Efectores</button>`
+                      : cons.length ? `<button class="btn btn-ghost" onclick="consultarImportes(true)">🔄 Volver a consultar</button>` : ''}
+      <button class="btn btn-success" ${conImporte ? '' : 'disabled'} onclick="pdfImportes()">📄 Descargar PDF</button>
+    </div>`;
+  document.querySelector('#importesBody .bulk-list').scrollTop = scroll;
+}
+
+async function consultarImportes(todos) {
+  const periodo = document.getElementById('importesPeriodo').value;
+  const filas = importesSel.filter(r => sePuedeConsultar(r) && (todos || (importeDe(r) || {}).estado !== 'ok'))
+    .map(r => ({ medico_id: String(r.id), periodo, estado: 'pendiente' }));
+  if (!filas.length) return;
+  document.querySelectorAll('#importesBody .modal-footer .btn').forEach(b => b.disabled = true);   // evitar doble toque
+  const { error } = await db.from('importes_cola').insert(filas);
+  if (error) { showToast('err', '❌', 'No se pudo poner en cola: ' + error.message); pintarImportes(); return; }
+  importesEnCurso = true;
+  if (document.getElementById('importesModal').classList.contains('active')) refrescarImportes();
+  await cargarCola(); render();
+}
+
+function pdfImportes() {
+  if (!window.jspdf) { showToast('err', '❌', 'No se pudo cargar el generador de PDF. Revisá la conexión y recargá la página.'); return; }
+  const periodo = document.getElementById('importesPeriodo').value, per = nombrePeriodo(periodo);
+  const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
+  const sinImporte = importesSel.filter(r => (importeDe(r) || {}).estado !== 'ok').length;
+  const estadoPdf = (r) => { const c = importeDe(r);
+    return !c ? 'Sin consultar' : enCurso(c) ? 'En consulta' : c.estado === 'sin_facturacion' ? 'Sin facturación' : c.estado === 'ok' ? pesos(c.importe) : 'No se pudo consultar'; };
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text('Importes a facturar a PAMI', 14, 17);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(90);
+  doc.text(`Período: ${per}   ·   Médicos: ${importesSel.length}   ·   Generado el ${new Date().toLocaleDateString('es-AR')}`, 14, 24);
+  doc.autoTable({
+    startY: 30, margin: { left: 14, right: 14, bottom: 18 }, showFoot: 'lastPage', rowPageBreak: 'avoid',
+    head: [['N°', 'Médico', 'CUIT', 'Importe a facturar']],
+    body: importesSel.map((r, i) => [i + 1, (r.nombre||'').trim(), cuitDe(r), estadoPdf(r)]),
+    foot: [['', 'TOTAL', '', pesos(totalImportes())]],
+    styles: { font: 'helvetica', fontSize: 9.5, cellPadding: 2.6 },
+    headStyles: { fillColor: [0, 87, 168], textColor: 255 }, footStyles: { fillColor: [232, 238, 247], textColor: 20, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [246, 248, 252] },
+    columnStyles: { 0: { cellWidth: 12, halign: 'right' }, 2: { cellWidth: 34 }, 3: { cellWidth: 48, halign: 'right' } },
+    didParseCell: (d) => { if (d.section !== 'body' && d.column.index === 3) d.cell.styles.halign = 'right'; },
+  });
+  if (sinImporte) {
+    let y = doc.lastAutoTable.finalY + 7;
+    if (y > 280) { doc.addPage(); y = 20; }
+    doc.setFontSize(9); doc.text(`El total no incluye ${sinImporte === 1 ? 'a 1 médico' : `a ${sinImporte} médicos`} sin importe.`, 14, y);
+  }
+  const n = doc.getNumberOfPages();
+  for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${i} de ${n}`, 196, 290, { align: 'right' }); }
+  doc.save(`IMPORTES PAMI ${periodo}.pdf`);
 }
 
 // ─── PADRONES EN LOTE ─────────────────────────────────────────────────────
@@ -1213,7 +1366,7 @@ function openModal(id) { document.getElementById(id).classList.add('active'); }
 function closeModal(id) { document.getElementById(id).classList.remove('active'); }
 // Los recuadros donde se cargan o confirman datos quedan fijos: solo se cierran
 // con Guardar/Cancelar (o la ✕), nunca por clickear afuera ni con Escape.
-const MODALES_FIJOS = new Set(['editModal', 'confirmModal', 'mailConfigModal', 'facturaModal', 'importeModal']);
+const MODALES_FIJOS = new Set(['editModal', 'confirmModal', 'mailConfigModal', 'facturaModal', 'importeModal', 'importesModal']);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeModal('detailModal');
   if (e.key === 'Enter' && document.getElementById('editModal').classList.contains('active')) saveRecord();
