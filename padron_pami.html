@@ -2,7 +2,12 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#003d94">
+<meta name="apple-mobile-web-app-title" content="PAMI">
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>Padrón de Afiliados · PAMI</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Sora:wght@300;400;600;700&display=swap');
@@ -150,8 +155,9 @@
   #toast.show{transform:translateY(0);opacity:1;}
   #file-input{display:none;}
 </style>
+<link rel="stylesheet" href="movil.css">
 </head>
-<body>
+<body class="pagina-padron">
 
 <header>
   <div class="header-brand">
@@ -164,7 +170,7 @@
   </div>
   <div class="header-right">
     <button class="btn btn-import-efect" id="btn-import-efect" onclick="actualizarPadron()">🔄 Actualizar padrón</button>
-    <button class="btn btn-primary" onclick="document.getElementById('file-input').click()">📂 Importar Excel</button>
+    <button class="btn btn-primary solo-escritorio" onclick="document.getElementById('file-input').click()">📂 Importar Excel</button>
     <button class="btn btn-mail" id="btn-enviar-mail" disabled onclick="enviarPorMail()">✉ Enviar por mail</button>
     <button class="btn btn-whatsapp" id="btn-enviar-wa" disabled onclick="enviarPorWhatsapp()">💬 Enviar por WhatsApp</button>
     <div class="export-wrap">
@@ -173,6 +179,7 @@
         <button onclick="openExportModal('excel')">📊 &nbsp;Exportar a Excel (.xls)</button>
         <button onclick="openExportModal('pdf')">📄 &nbsp;Exportar a PDF</button>
         <button onclick="exportToHtml();document.getElementById('export-menu').classList.remove('open')">🌐 &nbsp;Exportar a HTML</button>
+        <button class="solo-movil" onclick="document.getElementById('export-menu').classList.remove('open');document.getElementById('file-input').click()">📂 &nbsp;Importar Excel</button>
       </div>
     </div>
   </div>
@@ -230,6 +237,13 @@
         <option value="">Todos</option>
         <option value="DNI">DNI</option><option value="LC">LC</option>
         <option value="LE">LE</option><option value="CI">CI</option><option value="PAS">PAS</option>
+      </select>
+    </div>
+    <div class="filter-group solo-movil">Ordenar por:
+      <select id="orden-movil" onchange="ordenarMovil(this.value)">
+        <option value="2-asc">Nombre (A-Z)</option><option value="2-desc">Nombre (Z-A)</option>
+        <option value="0-asc">N° Beneficio</option><option value="4-asc">N° Documento</option>
+        <option value="5-asc">Mayor edad primero</option><option value="5-desc">Menor edad primero</option>
       </select>
     </div>
     <span id="count-badge">0 registros</span>
@@ -347,6 +361,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="supabase-config.js"></script>
+<script src="app.js"></script>
 <script>
 // ── STATE ──
 let allData = [];
@@ -601,6 +616,12 @@ function sortBy(col) {
   sortData(); updateSortHeaders(); updateSortLabel();
 }
 
+function ordenarMovil(v) {
+  const [col, dir] = v.split('-');
+  currentSort = { col: Number(col), dir };
+  sortData(); updateSortHeaders(); updateSortLabel();
+}
+
 function sortData() {
   const {col,dir} = currentSort;
   filteredData = [...applySearchFilter()];
@@ -672,6 +693,7 @@ function updateSortHeaders() {
 }
 
 function updateSortLabel() {
+  document.getElementById('orden-movil').value = currentSort.col + '-' + currentSort.dir;
   document.getElementById('sort-label').textContent = SORTABLE_COLS[currentSort.col]||'';
   document.getElementById('sort-dir-label').textContent = currentSort.dir==='asc'?'↑ Ascendente':'↓ Descendente';
 }
@@ -771,7 +793,7 @@ function buildHtmlPadron(data,nombreMedico,fecha,baseFilename){
   return`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Padrón PAMI · ${esc(nombreMedico)}</title><style>body{font-family:sans-serif;background:#f0f2f5;color:#1a1f2e}header{background:#0057a8;color:#fff;padding:16px 32px}table{width:100%;border-collapse:collapse;font-size:13px}th{background:#003d94;color:#fff;padding:10px 14px;text-align:left}td{padding:9px 14px;border-bottom:1px solid #e2e6ec}tr:nth-child(even){background:#f7f8fa}.cell-beneficio{font-family:monospace;color:#0057a8}.badge-00{background:#dbeafe;color:#1d4ed8;padding:2px 8px;border-radius:10px;font-size:11px}.badge-other{background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:10px;font-size:11px}</style></head><body><header><h2>Padrón PAMI · ${esc(nombreMedico)}</h2><p>Generado el ${fecha} · ${data.length} afiliados (${titulares} titulares)</p></header><table><thead><tr><th>N° Beneficio</th><th>Grado</th><th>Apellido y Nombre</th><th>Tipo Doc</th><th>N° Documento</th><th>Fecha Nacimiento</th><th>Módulos</th></tr></thead><tbody>${rowsHtml}</tbody></table></body></html>`;
 }
 
-function dlBlob(blob,filename){if(window.__capt){window.__capt.push({filename,blob});return;}const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();URL.revokeObjectURL(a.href);}
+function dlBlob(blob,filename){if(window.__capt){window.__capt.push({filename,blob});return;}const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);}
 
 // ── MAIL ──────────────────────────────────────────────────────────────────────
 async function enviarPorMail() {
@@ -899,11 +921,13 @@ async function confirmarEnvioWhatsapp() {
       hayArchivos
         ? ('Hola '+nombreMedico+', te comparto el padrón de afiliados PAMI actualizado al '+fecha+'.\n\n' +
            'Archivos: '+archivos.join(', ')+'\n\n' +
-           '(Los archivos se descargaron a tu computadora, adjuntalos acá antes de enviar el mensaje)')
+           '(Los archivos se descargaron en este dispositivo, adjuntalos acá antes de enviar el mensaje)')
         : ('Hola '+nombreMedico+', te comparto el padrón de afiliados PAMI actualizado al '+fecha+'.\n\n' +
            '(Adjuntá el padrón acá antes de enviar el mensaje)')
     );
-    window.open(`https://wa.me/${telMedico}?text=${mensaje}`, '_blank');
+    const urlWa = `https://wa.me/${telMedico}?text=${mensaje}`;
+    // el iPhone puede bloquear la ventana nueva después de generar los archivos
+    if (!window.open(urlWa, '_blank') && esMovil()) location.href = urlWa;
     toast(hayArchivos ? '💬 WhatsApp abierto para: ' + telMedico : '💬 WhatsApp abierto (sin generar archivos) para: ' + telMedico);
   } finally {
     btn.disabled=false; btn.textContent='💬 Enviar por WhatsApp';
@@ -912,7 +936,9 @@ async function confirmarEnvioWhatsapp() {
 
 // ── UI ────────────────────────────────────────────────────────────────────────
 function volverAUsuarios() {
-  window.location.href = 'usuarios_pami.html';
+  // si se llegó desde la lista en esta misma pestaña, volver a donde estaba
+  if (history.length > 1 && /\/usuarios_pami\.html/.test(document.referrer)) history.back();
+  else window.location.href = 'usuarios_pami.html';
 }
 
 function showApp() {
