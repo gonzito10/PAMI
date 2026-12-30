@@ -626,8 +626,11 @@ function abrirPadron(id) {
 function loginEfectores(id) {
   const r = data.find(x => String(x.id) === String(id));
   if (!r || !r.usuario || !r.contrasena) { alert('Faltan usuario o contraseña.'); return; }
+  // Con el script de Tampermonkey (herramientas/arca-autologin.user.js) los datos van en el fragmento (#), que no
+  // se envía al servidor. Sin el script se usa "?", que es lo que lee la extensión vieja de Chrome.
+  const sep = document.documentElement.dataset.efectoresAutologin === '1' ? '#' : '?';
   const url = 'https://efectores.pami.org.ar/pami_efectores/login.php'
-    + '?_u=' + encodeURIComponent(r.usuario.trim())
+    + sep + '_u=' + encodeURIComponent(r.usuario.trim())
     + '&_p=' + encodeURIComponent(r.contrasena);
   window.open(url, '_blank');
 }
