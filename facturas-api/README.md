@@ -32,11 +32,17 @@ más reciente de los últimos 120 días y baja el PDF original ("Imprimir"). Est
 - Los logs del workflow son públicos si el repo es público: el script no imprime claves, CUITs ni mails.
 - Un médico no puede recibir dos facturas en menos de 10 minutos (anti-abuso).
 
-## Ingreso a ARCA desde la app (menú ⋯ → 🏛️ Ingresar a ARCA)
-Abre el login de ARCA con el CUIT y la Clave AFIP del médico. Para que ingrese solo:
-1. Instalar la extensión **Tampermonkey** en el navegador.
-2. Abrir https://raw.githubusercontent.com/gonzito10/PAMI/main/herramientas/arca-autologin.user.js y tocar **Instalar**.
-Sin el script, el botón abre ARCA y copia la Clave AFIP al portapapeles para pegarla.
+## Ingreso automático a Efectores y ARCA (menú ⋯ → 🔐 Ingresar a Efectores / 🏛️ Ingresar a ARCA)
+Hay que instalarlo una vez en cada computadora, usuario de Windows y perfil del navegador (Chrome o Edge):
+1. Instalar la extensión **Tampermonkey** desde https://www.tampermonkey.net
+2. Clic derecho en el ícono de Tampermonkey → **Administrar extensión** → activar **Permitir secuencias de comandos del usuario**
+   (si no aparece, activar **Modo de desarrollador** en `chrome://extensions` o `edge://extensions`).
+3. Abrir https://raw.githubusercontent.com/gonzito10/PAMI/main/herramientas/arca-autologin.user.js y tocar **Instalar**.
+4. Abrir https://gonzito10.github.io/PAMI/usuarios_pami.html (o recargarla), entrar con el mail y la contraseña del administrador y probar los dos botones.
+
+No hay que copiar claves ni la extensión vieja "PAMI Padrón Downloader": las claves de los médicos salen de la base.
+Sin el script, el botón de ARCA copia la Clave AFIP al portapapeles para pegarla, y el de Efectores depende de la extensión vieja.
+La computadora tiene que tener la fecha y hora de Argentina, porque Efectores las controla al ingresar.
 
 ## Seguridad: login del administrador (`setup_seguridad.sql`)
 Sin login no se puede leer ni modificar nada de la base. Solo entran los mails cargados en la tabla `admins`.
