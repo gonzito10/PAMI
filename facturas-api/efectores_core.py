@@ -14,6 +14,10 @@ class CredencialesInvalidas(ValueError):
     pass
 
 
+class SinFacturacion(ValueError):
+    """El período pedido todavía no tiene facturación en Efectores."""
+
+
 def _describir(page):
     """Para el log (público): solo rutas y textos de menú, sin parámetros ni datos personales."""
     ruta = lambda u: re.sub(r"[?#].*$", "", u or "")
@@ -44,6 +48,37 @@ def _click_exportacion(page):
     return page.url
 
 
+def _ingresar(page, usuario, contrasena):
+    """Login en Efectores. Un solo intento: Efectores puede bloquear la cuenta."""
+    from playwright.sync_api import TimeoutError as PWTimeout
+    page.goto(LOGIN)
+    page.fill("#c_usuario", usuario)
+    page.fill("#password", contrasena)
+    try:
+        with page.expect_navigation():
+            page.click("#ingresar")
+        page.wait_for_load_state("networkidle")
+    except PWTimeout:
+        pass
+    if "login.php" in page.url:
+        # no reintentar: Efectores puede bloquear la cuenta
+        raise CredencialesInvalidas("Usuario o contraseña de Efectores incorrectos. Verificalos antes de reintentar.")
+
+    # Aviso intermedio de Efectores (error_formulario.php con botón "continuar")
+    if "error_formulario" in page.url or page.locator("#continuar").count():
+        texto = re.sub(r"\s+", " ", page.inner_text("body"))[:300]
+        if page.locator("#continuar").count():
+            print("  aviso de Efectores después del login: se toca 'continuar'")
+            try:
+                with page.expect_navigation():
+                    page.click("#continuar")
+                page.wait_for_load_state("networkidle")
+            except PWTimeout:
+                pass
+        if "error_formulario" in page.url:
+            raise ValueError("Efectores mostró un aviso después del login: " + texto)
+
+
 def descargar(usuario, contrasena):
     """Devuelve (nombre_archivo, bytes) del padrón del período anterior."""
     from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
@@ -60,33 +95,7 @@ def descargar(usuario, contrasena):
                 print("  diálogo de Efectores:", re.sub(r"\s+", " ", d.message)[:200]); d.accept()
             page.on("dialog", _dialogo)
 
-            # 1. Login
-            page.goto(LOGIN)
-            page.fill("#c_usuario", usuario)
-            page.fill("#password", contrasena)
-            try:
-                with page.expect_navigation():
-                    page.click("#ingresar")
-                page.wait_for_load_state("networkidle")
-            except PWTimeout:
-                pass
-            if "login.php" in page.url:
-                # no reintentar: Efectores puede bloquear la cuenta
-                raise CredencialesInvalidas("Usuario o contraseña de Efectores incorrectos. Verificalos antes de reintentar.")
-
-            # Aviso intermedio de Efectores (error_formulario.php con botón "continuar")
-            if "error_formulario" in page.url or page.locator("#continuar").count():
-                texto = re.sub(r"\s+", " ", page.inner_text("body"))[:300]
-                if page.locator("#continuar").count():
-                    print("  aviso de Efectores después del login: se toca 'continuar'")
-                    try:
-                        with page.expect_navigation():
-                            page.click("#continuar")
-                        page.wait_for_load_state("networkidle")
-                    except PWTimeout:
-                        pass
-                if "error_formulario" in page.url:
-                    raise ValueError("Efectores mostró un aviso después del login: " + texto)
+            _ingresar(page, usuario, contrasena)
 
             paso[0] = "exportacion"; print("  paso:", paso[0])
             # 2. Exportación → 3. NUEVO
