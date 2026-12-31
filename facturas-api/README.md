@@ -39,11 +39,12 @@ Si el período todavía no está liquidado, lo avisa.
 1. **Traer de ARCA:** el robot baja de Comprobantes en línea las facturas hechas a PAMI cuyo *Período facturado* es el elegido.
    Número, importe, CAE y receptor salen del código QR del PDF. Quedan en la tabla `facturas_arca`, con el PDF para descargar.
    También baja los .txt Cabecera, Detalle y Ventas (botón "Exp." de cada factura, columna "Exportar duplicado electrónico").
-2. **Cargar en Efectores:** el usuario revisa, tilda y confirma. El robot entra a Facturación → Presentar Factura, busca el comprobante
-   *pendiente de carga* por ese importe exacto, completa CAE, número, tipo y fecha y adjunta el PDF y los .txt. Si algo no coincide, no presenta nada.
-- **Activación (una sola vez):** Supabase → SQL Editor → pegar y ejecutar `facturas-api/setup_arca_efectores.sql`.
-- **Arranca en modo prueba:** completa todo en Efectores pero no toca *Confirmar*. Para presentar de verdad: GitHub → Settings →
-  Secrets and variables → Actions → **Variables** → `CARGA_EFECTORES` = `real`.
+2. **Cargar en Efectores:** el robot entra a Facturación → Presentar Factura, busca el comprobante *pendiente de carga* por ese importe
+   exacto, completa CAE, número, tipo y fecha y adjunta el PDF y los .txt. **No confirma:** guarda la imagen de la pantalla completada.
+3. **Ver y confirmar:** el usuario mira la imagen en la app y toca *Confirmar y presentar*. El robot vuelve a entrar, completa lo mismo y
+   toca *Confirmar*. Después controla que Efectores la muestre como presentada. Si algo no coincide, no presenta nada.
+- **Activación (una sola vez):** Supabase → SQL Editor → ejecutar `setup_arca_efectores.sql` (quien ya lo tenía: `setup_arca_confirmar.sql`).
+- **Para pausar las presentaciones:** GitHub → Settings → Secrets and variables → Actions → **Variables** → `CARGA_EFECTORES` = `pausa`.
 
 ## Notas
 - Demora típica: 3 a 5 minutos desde que se toca el botón.
