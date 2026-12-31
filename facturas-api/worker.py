@@ -112,7 +112,7 @@ def procesar_importes():
     return hechos
 
 
-# Presentar facturas en Efectores: en "prueba" completa todo en Efectores pero no toca Confirmar. "real" las presenta.
+# Presentar facturas en Efectores: solo con el pedido "confirmar" del usuario. Con CARGA_EFECTORES distinto de "real" queda en pausa.
 CARGA_REAL = os.environ.get("CARGA_EFECTORES", "prueba").strip().lower() == "real"
 
 
@@ -163,7 +163,8 @@ def traer_de_arca(p, m, cerrar):
 
 
 def cargar_en_efectores(p, m, cerrar):
-    """Presenta en Efectores una factura ya traída. Nunca presenta dos veces: exige que Efectores la tenga pendiente de carga."""
+    """Pedido "cargar": completa la factura en Efectores SIN confirmar y guarda la imagen para que el usuario la revise.
+    Pedido "confirmar": la presenta. Nunca presenta dos veces: exige que Efectores la tenga pendiente de carga."""
     import efectores_core
     from decimal import Decimal
     if not (m.get("usuario") or "").strip(): cerrar("error", "El médico no tiene usuario de Efectores."); return
@@ -171,6 +172,15 @@ def cargar_en_efectores(p, m, cerrar):
     f = (get("facturas_arca", select="*", id="eq." + p["factura_id"], medico_id="eq." + p["medico_id"]) or [None])[0]
     if not f: cerrar("error", "Factura no encontrada."); return
     if f["efectores_estado"] == "cargada": cerrar("error", "Esta factura ya está cargada en Efectores."); return
+    if "preparada_at" not in f: cerrar("error", "Falta ejecutar facturas-api/setup_arca_confirmar.sql en Supabase."); return
+    confirmar = p["accion"] == "confirmar"
+    if confirmar and not CARGA_REAL: cerrar("error", "La presentación en Efectores está en pausa (variable CARGA_EFECTORES)."); return
+    if confirmar and not f["preparada_at"]: cerrar("error", "Primero hay que cargarla y revisar la imagen."); return
+    txt = {k: (x["nombre"], base64.b64decode(x["b64"])) for k, x in (f.get("txt") or {}).items()}
+    for nombre, _ in txt.values():          # los nombres de ARCA traen el número: que no sean de otra factura
+        nros = re.findall(r"(?<!\d)\d{8}(?!\d)", nombre)
+        if nros and "%08d" % f["numero"] not in nros:
+            cerrar("error", "Los archivos .txt que entregó ARCA son de otra factura. Volvé a buscarla."); return
     marcar = lambda estado, **mas: patch("facturas_arca", {"id": "eq." + f["id"]}, {"efectores_estado": estado, **mas})
     confirmo = [False]
 
@@ -178,10 +188,10 @@ def cargar_en_efectores(p, m, cerrar):
         marcar("confirmando"); confirmo[0] = True
 
     try:
-        faltan = efectores_core.cargar_factura(
+        faltan, imagen = efectores_core.cargar_factura(
             m["usuario"].strip(), m["contrasena"], {**f, "importe": Decimal(str(f["importe"])).quantize(Decimal("0.01")), "cuit": cuit_de(m) or ""},
             base64.b64decode(f["pdf"]),
-            {k: (x["nombre"], base64.b64decode(x["b64"])) for k, x in (f.get("txt") or {}).items()}, confirmar=CARGA_REAL, antes_de_confirmar=antes_de_confirmar)
+            txt, confirmar=confirmar, antes_de_confirmar=antes_de_confirmar)
     except efectores_core.YaPresentada as e:
         marcar("cargada"); cerrar("ok", str(e)); return
     except efectores_core.FacturaNoAceptada:
@@ -189,10 +199,11 @@ def cargar_en_efectores(p, m, cerrar):
     except Exception:
         if not confirmo[0]: raise
         cerrar("error", "Se tocó Confirmar pero no se pudo comprobar el resultado. Miralo en Efectores."); return
-    if CARGA_REAL:
-        marcar("cargada", cargada_at=iso(ahora())); cerrar("ok", "Factura cargada en Efectores.")
+    if confirmar:
+        marcar("cargada", cargada_at=iso(ahora())); cerrar("ok", "Factura presentada en Efectores.")
     else:
-        cerrar("ok", "Prueba correcta: se completaron los datos pero no se confirmó en Efectores."
+        patch("facturas_arca", {"id": "eq." + f["id"]}, {"captura": base64.b64encode(imagen).decode(), "preparada_at": iso(ahora())})
+        cerrar("ok", "Lista para revisar y confirmar."
                      + (" Faltaron los archivos " + ", ".join(faltan) + " (.txt)." if faltan else ""))
 
 

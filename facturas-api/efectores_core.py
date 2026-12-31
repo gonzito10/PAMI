@@ -532,11 +532,14 @@ def _completar(marco, factura, pdf, txt):
 
 
 def cargar_factura(usuario, contrasena, factura, pdf, txt=None, confirmar=False, antes_de_confirmar=lambda: None):
-    """Presenta la factura en Efectores. Con confirmar=False completa todo pero NO toca Confirmar (modo prueba).
-    txt: {"Cabecera": (nombre, bytes), "Detalle": …, "Ventas": …}. Devuelve los que Efectores pide y no están; si falta alguno no confirma. Después de confirmar, vuelve a entrar al detalle
-    y solo termina bien si Efectores muestra el comprobante como presentado."""
+    """Presenta la factura en Efectores. Con confirmar=False completa todo pero NO toca Confirmar.
+    txt: {"Cabecera": (nombre, bytes), "Detalle": …, "Ventas": …}. 
+    Devuelve (los archivos que Efectores pide y no están, imagen jpg del recuadro completado); si falta alguno no confirma.
+    Después de confirmar, vuelve a entrar al detalle y solo termina bien si Efectores muestra el comprobante como presentado."""
     def accion(page):
-        page.context.on("page", lambda p: p.on("dialog", lambda d: d.accept() if confirmar else d.dismiss()))
+        avisos = []
+        page.on("dialog", lambda d: avisos.append(re.sub(r"\s+", " ", d.message).strip()[:200]))
+        page.context.on("page", lambda p: p.on("dialog", lambda d: (avisos.append(d.message.strip()[:200]), d.accept())))
         url = _url_facturacion(page)      # se guarda: después de confirmar puede no estar el menú
         marco, i = _abrir_comprobantes(page, url, factura["periodo"], factura["importe"])
         hay_cae = lambda f: any(re.search(_CAMPOS["cae"], c["texto"], re.I) for c in f.evaluate(_JS_CAMPOS))
@@ -551,9 +554,16 @@ def cargar_factura(usuario, contrasena, factura, pdf, txt=None, confirmar=False,
             if not marco:
                 _describir(page)
                 raise ValueError("Efectores no abrió los campos para cargar la factura.")
+        avisos.clear()
         faltan = _completar(marco, factura, pdf, txt or {})
+        page.wait_for_timeout(3000)            # Efectores puede subir los archivos apenas se eligen
+        try: page.wait_for_load_state("networkidle", timeout=20_000)
+        except Exception: pass
+        if avisos:
+            raise ValueError("Efectores avisó: " + avisos[0])
+        imagen = marco.page.screenshot(type="jpeg", quality=75, full_page=True)
         if not confirmar:
-            return faltan
+            return faltan, imagen
         if faltan:
             raise ValueError("Faltan los archivos " + ", ".join(faltan) + " (.txt) que pide Efectores. Volvé a buscar la factura en ARCA.")
         antes_de_confirmar()
@@ -563,8 +573,8 @@ def cargar_factura(usuario, contrasena, factura, pdf, txt=None, confirmar=False,
         try:
             _abrir_comprobantes(page, url, factura["periodo"], factura["importe"])
         except YaPresentada:
-            return []
-        raise FacturaNoAceptada("Efectores no aceptó la factura: sigue pendiente de carga.")
+            return [], imagen
+        raise FacturaNoAceptada("Efectores no aceptó la factura: sigue pendiente de carga." + (" Avisó: " + avisos[0] if avisos else ""))
     return _con_sesion(usuario, contrasena, accion)
 
 

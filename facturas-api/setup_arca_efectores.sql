@@ -26,23 +26,32 @@ create table if not exists facturas_arca (
 alter table facturas_arca add column if not exists txt jsonb;
 create index if not exists facturas_arca_periodo on facturas_arca (periodo, medico_id);
 
--- Pedidos: 'traer' = bajar de ARCA las facturas a PAMI del período; 'cargar' = presentar una en Efectores.
+-- Pedidos: 'traer' = bajar de ARCA las facturas a PAMI del período; 'cargar' = completar una en Efectores sin confirmar; 'confirmar' = presentarla.
 create table if not exists arca_efectores_cola (
   id         uuid primary key default gen_random_uuid(),
   medico_id  text not null,
   periodo    text not null check (periodo ~ '^20\d{2}-(0[1-9]|1[0-2])$'),
-  accion     text not null check (accion in ('traer', 'cargar')),
+  accion     text not null check (accion in ('traer', 'cargar', 'confirmar')),
   factura_id uuid references facturas_arca (id) on delete cascade,
   estado     text not null default 'pendiente',   -- pendiente | procesando | ok | sin_facturas | error
   detalle    text,
   creado     timestamptz not null default now(),
   procesado  timestamptz,
-  check ((accion = 'cargar') = (factura_id is not null))
+  check ((accion <> 'traer') = (factura_id is not null))
 );
 create index if not exists arca_efectores_cola_estado on arca_efectores_cola (estado, creado);
+-- Presentar en dos pasos: 'cargar' completa todo en Efectores sin confirmar y guarda la imagen; 'confirmar' lo presenta.
+alter table facturas_arca add column if not exists captura text;               -- jpg en base64: el recuadro de Efectores completado
+alter table facturas_arca add column if not exists preparada_at timestamptz;
+alter table arca_efectores_cola drop constraint if exists arca_efectores_cola_accion_check;
+alter table arca_efectores_cola add constraint arca_efectores_cola_accion_check check (accion in ('traer', 'cargar', 'confirmar'));
+alter table arca_efectores_cola drop constraint if exists arca_efectores_cola_check;
+alter table arca_efectores_cola add constraint arca_efectores_cola_check check ((accion <> 'traer') = (factura_id is not null));
 -- Una factura no puede tener dos cargas en curso a la vez (doble toque, dos pestañas)
-create unique index if not exists arca_efectores_cola_una_carga on arca_efectores_cola (factura_id)
-  where accion = 'cargar' and estado in ('pendiente', 'procesando');
+drop index if exists arca_efectores_cola_una_carga;
+create unique index arca_efectores_cola_una_carga on arca_efectores_cola (factura_id)
+  where accion <> 'traer' and estado in ('pendiente', 'procesando');
+notify pgrst, 'reload schema';
 
 -- Solo el administrador logueado crea pedidos y ve las facturas; nadie puede escribir una factura desde la app.
 alter table facturas_arca enable row level security;
