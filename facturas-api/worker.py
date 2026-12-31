@@ -1,4 +1,4 @@
-"""Procesa los pedidos pendientes de facturas_cola, padron_cola, importes_cola y mails_cola (lo lanza Supabase al crear un pedido).
+"""Procesa los pedidos pendientes de facturas_cola, padron_cola, importes_cola, arca_efectores_cola y mails_cola (lo lanza Supabase al crear un pedido).
 Por cada pedido: lee CUIT/clave/mail del médico en Supabase, baja su última factura emitida de ARCA
 y se la envía por mail. NO imprime datos sensibles (los logs de Actions son públicos si el repo es público).
 
@@ -109,6 +109,115 @@ def procesar_importes():
             cerrar("error", str(e)); print("importe", p["id"], "error controlado:", type(e).__name__)
         except Exception as e:
             cerrar("error", "Error inesperado. Reintentá más tarde."); print("importe", p["id"], "error:", type(e).__name__)
+    return hechos
+
+
+# Presentar facturas en Efectores: en "prueba" completa todo en Efectores pero no toca Confirmar. "real" las presenta.
+CARGA_REAL = os.environ.get("CARGA_EFECTORES", "prueba").strip().lower() == "real"
+
+
+def arca_efectores_pendientes():
+    try:
+        return get("arca_efectores_cola", select="id,medico_id,periodo,accion,factura_id", estado="eq.pendiente",
+                   order="creado.asc", limit=MAX_POR_CORRIDA)
+    except requests.HTTPError:        # la tabla todavía no existe (falta setup_arca_efectores.sql)
+        return []
+
+
+def cuit_de(m):
+    cuit = re.sub(r"\D", "", m.get("cuit") or "")
+    if len(cuit) != 11:   # si no hay CUIT cargado: los 11 números que siguen a "UP" en el usuario
+        cuit = re.sub(r"\D", "", re.sub(r"^\s*up", "", m.get("usuario") or "", flags=re.I))[:11]
+    return cuit if len(cuit) == 11 else None
+
+
+def nombre_periodo(p):
+    return "/".join(reversed(p.split("-")))
+
+
+def traer_de_arca(p, m, cerrar):
+    """Baja de ARCA las facturas hechas a PAMI por el período y las guarda en facturas_arca."""
+    import arca_core
+    cuit = cuit_de(m)
+    if not cuit: cerrar("error", "CUIT del médico inválido o vacío."); return
+    if not m.get("clave_afip"): cerrar("error", "El médico no tiene Clave AFIP."); return
+    facturas, otros, nota_credito = arca_core.traer_facturas_pami(cuit, m["clave_afip"], p["periodo"])
+    if any(f["emisor"] != cuit for f in facturas):
+        raise ValueError("ARCA abrió los comprobantes de otro CUIT. Revisalo a mano.")
+    for f in facturas:
+        r = requests.post(f"{URL}/facturas_arca", params={"on_conflict": "medico_id,tipo,punto_venta,numero"}, timeout=60,
+                          headers={**H, "Prefer": "resolution=merge-duplicates,return=minimal"},
+                          json={"medico_id": p["medico_id"], "periodo": f["periodo"], "tipo": f["tipo"], "punto_venta": f["punto_venta"],
+                                "numero": f["numero"], "fecha": f["fecha"], "cae": f["cae"], "importe": str(f["importe"]),
+                                "pdf": base64.b64encode(f["pdf"]).decode(), "traida": iso(ahora())})
+        r.raise_for_status()
+    if not facturas:
+        vistos = ", ".join(nombre_periodo(x) if "-" in x else x for x in otros)
+        cerrar("sin_facturas", "No hay facturas a PAMI de ese período en ARCA." + (f" Hay de: {vistos}." if vistos else ""))
+    else:
+        cerrar("ok", "Ojo: también hay una nota de crédito a PAMI en ese período." if nota_credito else None)
+
+
+def cargar_en_efectores(p, m, cerrar):
+    """Presenta en Efectores una factura ya traída. Nunca presenta dos veces: exige que Efectores la tenga pendiente de carga."""
+    import efectores_core
+    from decimal import Decimal
+    if not (m.get("usuario") or "").strip(): cerrar("error", "El médico no tiene usuario de Efectores."); return
+    if not m.get("contrasena"): cerrar("error", "El médico no tiene contraseña de Efectores."); return
+    f = (get("facturas_arca", select="*", id="eq." + p["factura_id"], medico_id="eq." + p["medico_id"]) or [None])[0]
+    if not f: cerrar("error", "Factura no encontrada."); return
+    if f["efectores_estado"] == "cargada": cerrar("error", "Esta factura ya está cargada en Efectores."); return
+    marcar = lambda estado, **mas: patch("facturas_arca", {"id": "eq." + f["id"]}, {"efectores_estado": estado, **mas})
+    confirmo = [False]
+
+    def antes_de_confirmar():
+        marcar("confirmando"); confirmo[0] = True
+
+    try:
+        otros = efectores_core.cargar_factura(
+            m["usuario"].strip(), m["contrasena"], {**f, "importe": Decimal(str(f["importe"])).quantize(Decimal("0.01")), "cuit": cuit_de(m) or ""},
+            base64.b64decode(f["pdf"]), confirmar=CARGA_REAL, antes_de_confirmar=antes_de_confirmar)
+    except efectores_core.YaPresentada as e:
+        marcar("cargada"); cerrar("ok", str(e)); return
+    except efectores_core.FacturaNoAceptada:
+        marcar(None); raise
+    except Exception:
+        if not confirmo[0]: raise
+        cerrar("error", "Se tocó Confirmar pero no se pudo comprobar el resultado. Miralo en Efectores."); return
+    if CARGA_REAL:
+        marcar("cargada", cargada_at=iso(ahora())); cerrar("ok", "Factura cargada en Efectores.")
+    else:
+        cerrar("ok", "Prueba correcta: se completaron los datos pero no se confirmó en Efectores."
+                     + (" Efectores pide además: " + ", ".join(otros) + "." if otros else ""))
+
+
+def procesar_arca_efectores():
+    """Pedidos de la pantalla "Facturas ARCA → Efectores". Devuelve cuántos tomó."""
+    lote = arca_efectores_pendientes()
+    if not lote or os.environ.get("HAY_NAVEGADOR", "true") != "true":
+        return 0
+    hechos = 0
+    for i, p in enumerate(lote):
+        if not hay_tiempo():
+            break
+        if not patch("arca_efectores_cola", {"id": "eq." + p["id"], "estado": "eq.pendiente"}, {"estado": "procesando"}):
+            continue
+        hechos += 1
+        if i:
+            time.sleep(5)   # de a uno y con una pausa: no saturar ARCA ni Efectores
+
+        def cerrar(estado, detalle=None):
+            patch("arca_efectores_cola", {"id": "eq." + p["id"]}, {"estado": estado, "detalle": detalle, "procesado": iso(ahora())})
+
+        try:
+            m = (get("medicos", select="id,cuit,usuario,contrasena,clave_afip", id="eq." + p["medico_id"]) or [None])[0]
+            if not m: cerrar("error", "Médico no encontrado."); continue
+            (traer_de_arca if p["accion"] == "traer" else cargar_en_efectores)(p, m, cerrar)
+            print(p["accion"], p["id"], "terminado")
+        except ValueError as e:                      # errores esperados; el texto puede venir de Efectores: no imprimirlo
+            cerrar("error", str(e)); print(p["accion"], p["id"], "error controlado:", type(e).__name__)
+        except Exception as e:
+            cerrar("error", "Error inesperado. Reintentá más tarde."); print(p["accion"], p["id"], "error:", type(e).__name__)
     return hechos
 
 
@@ -269,7 +378,7 @@ def diagnostico_smtp():
 def diagnostico():
     """Solo para el log: a qué proyecto de Supabase apunta y qué tablas encuentra (sin datos de nadie)."""
     print("Supabase:", re.sub(r"^https?://([^.]+)\..*$", r"\1", os.environ["SUPABASE_URL"].strip()))
-    for t in ("padron_cola", "facturas_cola", "mails_cola", "importes_cola", "padrones", "medicos"):
+    for t in ("padron_cola", "facturas_cola", "mails_cola", "importes_cola", "arca_efectores_cola", "facturas_arca", "padrones", "medicos"):
         r = requests.get(f"{URL}/{t}", headers={**H, "Prefer": "count=exact"}, params={"select": "*", "limit": 0}, timeout=30)
         total = (r.headers.get("Content-Range") or "").split("/")[-1]
         print(f"  {t}: " + (f"ok ({total} filas)" if r.ok else f"ERROR {r.status_code}"))
@@ -315,11 +424,12 @@ def main():
             diagnostico_smtp()
         fac, pad, mails = bool(pendientes()), bool(padrones_pendientes()), bool(mails_pendientes())
         imp = bool(importes_pendientes())
-        nav = fac or pad or imp
+        arca = bool(arca_efectores_pendientes())
+        nav = fac or pad or imp or arca
         work = nav or mails
         with open(os.environ.get("GITHUB_OUTPUT", os.devnull), "a") as f:
             f.write(f"has_browser={'true' if nav else 'false'}\nhas_work={'true' if work else 'false'}\n")
-        print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| importes =", imp, "| mails =", mails); return
+        print("pedidos pendientes: facturas =", fac, "| padrones =", pad, "| importes =", imp, "| arca a efectores =", arca, "| mails =", mails); return
 
     # pedidos de factura viejos (por ejemplo, de cuando estaba en pausa): no mandarlos de golpe.
     # Con el disparo inmediato un pedido se procesa en minutos; si lleva más de 1 hora esperando, se vence.
@@ -330,7 +440,7 @@ def main():
         pass
 
     # pedidos que quedaron "procesando" hace más de 1 hora (corrida interrumpida)
-    for cola in ("facturas_cola", "padron_cola", "mails_cola", "importes_cola"):
+    for cola in ("facturas_cola", "padron_cola", "mails_cola", "importes_cola", "arca_efectores_cola"):
         try:
             patch(cola, {"estado": "eq.procesando", "creado": "lt." + iso(ahora() - timedelta(hours=1))},
                   {"estado": "error", "detalle": "Interrumpido. Reintentá.", "procesado": iso(ahora())})
@@ -341,6 +451,7 @@ def main():
     while hay_tiempo():
         hechos = procesar_mails()       # no necesita navegador
         hechos += procesar_importes()   # antes que los padrones: hay alguien mirando la pantalla
+        hechos += procesar_arca_efectores()
         hechos += procesar_padrones()   # al terminar cada padrón puede encolar su mail: lo toma la vuelta siguiente
         if not hechos:
             break
@@ -372,10 +483,8 @@ def main():
 
             m = (get("medicos", select="nombre,cuit,usuario,clave_afip,mail", id="eq." + p["medico_id"]) or [None])[0]
             if not m: cerrar("error", "Médico no encontrado."); continue
-            cuit = re.sub(r"\D", "", m.get("cuit") or "")
-            if len(cuit) != 11:   # si no hay CUIT cargado: los 11 números que siguen a "UP" en el usuario
-                cuit = re.sub(r"\D", "", re.sub(r"^\s*up", "", m.get("usuario") or "", flags=re.I))[:11]
-            if len(cuit) != 11: cerrar("error", "CUIT del médico inválido o vacío."); continue
+            cuit = cuit_de(m)
+            if not cuit: cerrar("error", "CUIT del médico inválido o vacío."); continue
             if not m.get("clave_afip"): cerrar("error", "El médico no tiene Clave AFIP."); continue
             if PROBAR_FACTURA:
                 destino = os.environ["SMTP_USER"].strip()

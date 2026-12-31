@@ -130,7 +130,8 @@ def _elegir_persona(rcel, paso):
             _esperar(rcel)
 
 
-def _consultar_y_descargar(rcel, outdir: Path, paso):
+def _buscar(rcel, desde, hasta, paso):
+    """Menú "Consultas" → busca entre dos fechas. Devuelve (filas, índices de las que tienen fecha); sin resultados, índices vacíos."""
     from playwright.sync_api import TimeoutError as PWTimeout
     paso[0] = "consultas"; print("  paso:", paso[0])
     link = rcel.locator("#btn_consultas, a:has-text('Consultas')").first
@@ -140,8 +141,7 @@ def _consultar_y_descargar(rcel, outdir: Path, paso):
     link.click(); _esperar(rcel)
 
     paso[0] = "filtro"; print("  paso:", paso[0])
-    desde = (date.today() - timedelta(days=DIAS)).strftime("%d/%m/%Y")
-    hasta = date.today().strftime("%d/%m/%Y")
+    desde, hasta = desde.strftime("%d/%m/%Y"), hasta.strftime("%d/%m/%Y")
     # los campos de fecha suelen llamarse fed / feh; si no, el primer y segundo campo de texto con fecha
     campos = rcel.locator("#fed, #feh, input[name='fed'], input[name='feh']")
     if campos.count() >= 2:
@@ -161,11 +161,13 @@ def _consultar_y_descargar(rcel, outdir: Path, paso):
     try:
         rcel.wait_for_selector("table tr:has(td)", timeout=30_000)
     except PWTimeout:
-        _describir(rcel)
-        raise ValueError("No hay facturas emitidas en Comprobantes en línea en los últimos %d días." % DIAS)
+        return rcel.locator("table tr:has(td)"), []
     filas = rcel.locator("table tr:has(td)")
-    n = filas.count()
-    con_fecha = [i for i in range(n) if _fecha(filas.nth(i).inner_text()) != datetime.min]
+    return filas, [i for i in range(filas.count()) if _fecha(filas.nth(i).inner_text()) != datetime.min]
+
+
+def _consultar_y_descargar(rcel, outdir: Path, paso):
+    filas, con_fecha = _buscar(rcel, date.today() - timedelta(days=DIAS), date.today(), paso)
     if not con_fecha:
         _describir(rcel)
         raise ValueError("No hay facturas emitidas en Comprobantes en línea en los últimos %d días." % DIAS)
@@ -178,6 +180,10 @@ def _consultar_y_descargar(rcel, outdir: Path, paso):
     print("  filas encontradas:", len(con_fecha))
 
     paso[0] = "pdf"; print("  paso:", paso[0])
+    return _pdf_de_fila(rcel, fila, outdir)
+
+
+def _pdf_de_fila(rcel, fila, outdir: Path):
     pdf = _bajar_pdf(rcel, fila, outdir)
     if not pdf:
         # algunas versiones piden entrar al detalle ("Ver") y recién ahí "Imprimir"
@@ -189,6 +195,52 @@ def _consultar_y_descargar(rcel, outdir: Path, paso):
         _describir(rcel)
         raise ValueError("Se encontró la factura pero ARCA no entregó el PDF.")
     return pdf
+
+
+MAX_FACTURAS = 25     # facturas que se abren por médico y período
+
+
+def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
+    """Baja las facturas emitidas desde el día 1 del período hasta 60 días después de terminado y deja las hechas a PAMI.
+    Devuelve (las del período, los otros períodos facturados a PAMI que se vieron, si el período tiene notas de crédito)."""
+    import factura_pdf
+    anio, mes = map(int, periodo.split("-"))
+    desde = date(anio, mes, 1)
+    if desde > date.today():
+        return [], [], False
+    hasta = min(date.today(), desde + timedelta(days=91))
+    menu = rcel.url
+    filas, idx = _buscar(rcel, desde, hasta, paso)
+    # sin las filas que contienen otra tabla (diseño de la página): repetirían a las de adentro
+    idx = [i for i in idx if not filas.nth(i).locator("table").count()] or idx
+    # si la fila muestra el CUIT del receptor y no es el de PAMI, ni se abre
+    def de_otro(i):
+        cuits = re.findall(r"\b\d{11}\b", filas.nth(i).inner_text().replace("-", ""))
+        return bool(cuits) and factura_pdf.CUIT_PAMI not in cuits
+    idx = [i for i in idx if not de_otro(i)]
+    print("  comprobantes a revisar:", len(idx))
+    if len(idx) > MAX_FACTURAS:
+        raise ValueError("Hay más de %d facturas en esas fechas: buscala directamente en ARCA." % MAX_FACTURAS)
+    del_periodo, otros, nota_credito = [], set(), False
+    paso[0] = "pdf"; print("  paso:", paso[0])
+    for n, i in enumerate(idx):
+        carpeta = outdir / str(n); carpeta.mkdir()
+        if n and not filas.nth(i).is_visible():      # para bajar la anterior hubo que entrar al detalle: volver a buscar
+            rcel.goto(menu); _esperar(rcel)
+            filas, _ = _buscar(rcel, desde, hasta, paso)
+        datos = _pdf_de_fila(rcel, filas.nth(i), carpeta).read_bytes()
+        if datos[:4] != b"%PDF":
+            raise ValueError("El archivo que entregó ARCA no es un PDF.")
+        f = factura_pdf.leer(datos)
+        if not f["es_pami"]:
+            continue
+        if f["periodo"] != periodo:
+            otros.add(f["periodo"] or "sin período")
+        elif f["tipo"] in factura_pdf.NOTAS_CREDITO:
+            nota_credito = True
+        elif f["tipo"] in factura_pdf.TIPOS:
+            del_periodo.append({**f, "pdf": datos})
+    return del_periodo, sorted(otros), nota_credito
 
 
 def _bajar_pdf(page, contenedor, outdir: Path):
@@ -227,6 +279,19 @@ def _bajar_pdf(page, contenedor, outdir: Path):
 
 
 def descargar_ultima(cuit, clave, outdir: Path):
+    return _en_comprobantes(cuit, clave, lambda rcel, paso: _consultar_y_descargar(rcel, outdir, paso))
+
+
+def traer_facturas_pami(cuit, clave, periodo):
+    tmp = Path(tempfile.mkdtemp(prefix="arca_"))
+    try:
+        return _en_comprobantes(cuit, clave, lambda rcel, paso: _facturas_a_pami(rcel, periodo, tmp, paso))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _en_comprobantes(cuit, clave, accion):
+    """Entra a ARCA > Comprobantes en línea y ejecuta accion(página, paso)."""
     from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -239,7 +304,7 @@ def descargar_ultima(cuit, clave, outdir: Path):
             rcel = _abrir_rcel(ctx, page, paso)
             rcel.on("dialog", lambda d: (print("  diálogo de ARCA:", re.sub(r"\d{6,}", "#", d.message)[:150]), d.accept()))
             _elegir_persona(rcel, paso)
-            return _consultar_y_descargar(rcel, outdir, paso)
+            return accion(rcel, paso)
         except PWTimeout:
             _describir(rcel or page) if (rcel or page) else None
             raise ValueError(f"ARCA no respondió a tiempo (paso: {paso[0]}). Reintentá más tarde.")

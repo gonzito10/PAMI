@@ -35,6 +35,15 @@ Si el período todavía no está liquidado, lo avisa.
   *Descargar PDF* arma la lista de los médicos elegidos con el importe de cada uno. Los importes quedan guardados por período.
 - El importe queda en la tabla `importes_cola` y nunca se escribe en el log de GitHub (es público).
 
+## Facturas de ARCA a Efectores (menú ⋯ → 🧾 Facturas ARCA → Efectores, o varios médicos → 🏛️ ARCA → Efectores)
+1. **Traer de ARCA:** el robot baja de Comprobantes en línea las facturas hechas a PAMI cuyo *Período facturado* es el elegido.
+   Número, importe, CAE y receptor salen del código QR del PDF. Quedan en la tabla `facturas_arca`, con el PDF para descargar.
+2. **Cargar en Efectores:** el usuario revisa, tilda y confirma. El robot entra a Facturación → Presentar Factura, busca el comprobante
+   *pendiente de carga* por ese importe exacto, completa CAE, número, tipo y fecha y adjunta el PDF. Si algo no coincide, no presenta nada.
+- **Activación (una sola vez):** Supabase → SQL Editor → pegar y ejecutar `facturas-api/setup_arca_efectores.sql`.
+- **Arranca en modo prueba:** completa todo en Efectores pero no toca *Confirmar*. Para presentar de verdad: GitHub → Settings →
+  Secrets and variables → Actions → **Variables** → `CARGA_EFECTORES` = `real`.
+
 ## Notas
 - Demora típica: 3 a 5 minutos desde que se toca el botón.
 - GitHub desactiva los workflows programados si el repo está 60 días sin actividad: hay que reactivarlos en Actions.

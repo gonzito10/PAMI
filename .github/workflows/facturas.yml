@@ -40,6 +40,7 @@ jobs:
       PROBAR_MAIL: ${{ inputs.probar_mail }}
       PROBAR_FACTURA: ${{ inputs.probar_factura }}
       FACTURAS_ACTIVAS: ${{ vars.FACTURAS_ACTIVAS || 'true' }}   # prendido; para pausar: variable del repo FACTURAS_ACTIVAS = false
+      CARGA_EFECTORES: ${{ vars.CARGA_EFECTORES || 'prueba' }}   # "prueba": completa la factura en Efectores sin confirmar; "real": la presenta
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
