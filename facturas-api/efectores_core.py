@@ -496,12 +496,12 @@ def _abrir_comprobantes(page, url, periodo, importe):
     return marco, elegir_comprobante(filas, importe)
 
 
-def _completar(marco, factura, pdf):
+def _completar(marco, factura, pdf, txt):
     from datetime import date
     campos = marco.evaluate(_JS_CAMPOS)
     print("  diag campos:", [(c["clase"], c["max"], re.sub(r"\d{3,}", "#", c["texto"])) for c in campos][:40])
     u = ubicar_campos(campos)
-    otros = [n for n in u["archivos"] if n != "pdf"]
+    faltan = [n for n in u["archivos"] if n != "pdf" and n not in txt]
     el = lambda c: marco.locator("input, select").nth(c["i"])
     pto, nro = "%05d" % factura["punto_venta"], "%08d" % factura["numero"]
     fecha = date.fromisoformat(factura["fecha"])
@@ -525,12 +525,15 @@ def _completar(marco, factura, pdf):
     escribir(u["fecha"], fecha.isoformat() if u["fecha"]["clase"] == "date" else fecha.strftime("%d/%m/%Y"))
     el(u["archivos"]["pdf"]).set_input_files({"name": factura.get("pdf_nombre") or "%s_%03d_%s_%s.pdf" % (factura["cuit"], factura["tipo"], pto, nro),
                                               "mimeType": "application/pdf", "buffer": pdf})
-    return otros
+    for n in ("Cabecera", "Detalle", "Ventas"):        # en el orden que pide PAMI y con el nombre original
+        if n in u["archivos"] and n in txt:
+            el(u["archivos"][n]).set_input_files({"name": txt[n][0], "mimeType": "text/plain", "buffer": txt[n][1]})
+    return faltan
 
 
-def cargar_factura(usuario, contrasena, factura, pdf, confirmar=False, antes_de_confirmar=lambda: None):
+def cargar_factura(usuario, contrasena, factura, pdf, txt=None, confirmar=False, antes_de_confirmar=lambda: None):
     """Presenta la factura en Efectores. Con confirmar=False completa todo pero NO toca Confirmar (modo prueba).
-    Devuelve la lista de archivos que Efectores pide además del PDF. Después de confirmar, vuelve a entrar al detalle
+    txt: {"Cabecera": (nombre, bytes), "Detalle": …, "Ventas": …}. Devuelve los que Efectores pide y no están; si falta alguno no confirma. Después de confirmar, vuelve a entrar al detalle
     y solo termina bien si Efectores muestra el comprobante como presentado."""
     def accion(page):
         page.context.on("page", lambda p: p.on("dialog", lambda d: d.accept() if confirmar else d.dismiss()))
@@ -548,9 +551,11 @@ def cargar_factura(usuario, contrasena, factura, pdf, confirmar=False, antes_de_
             if not marco:
                 _describir(page)
                 raise ValueError("Efectores no abrió los campos para cargar la factura.")
-        otros = _completar(marco, factura, pdf)
+        faltan = _completar(marco, factura, pdf, txt or {})
         if not confirmar:
-            return otros
+            return faltan
+        if faltan:
+            raise ValueError("Faltan los archivos " + ", ".join(faltan) + " (.txt) que pide Efectores. Volvé a buscar la factura en ARCA.")
         antes_de_confirmar()
         if not _click_visible(marco, r"^\s*confirmar\s*$"):
             raise ValueError("No se encontró el botón Confirmar en Efectores.")
@@ -558,9 +563,8 @@ def cargar_factura(usuario, contrasena, factura, pdf, confirmar=False, antes_de_
         try:
             _abrir_comprobantes(page, url, factura["periodo"], factura["importe"])
         except YaPresentada:
-            return otros
-        raise FacturaNoAceptada("Efectores no aceptó la factura: sigue pendiente de carga."
-                                + (" Puede que pida también los archivos " + ", ".join(otros) + "." if otros else ""))
+            return []
+        raise FacturaNoAceptada("Efectores no aceptó la factura: sigue pendiente de carga.")
     return _con_sesion(usuario, contrasena, accion)
 
 

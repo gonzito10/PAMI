@@ -2,7 +2,7 @@
 "Mis Comprobantes" solo lista los comprobantes (no da el PDF); "Comprobantes en línea" permite reimprimir el original.
 Las credenciales se usan solo en memoria; los archivos temporales se borran al terminar.
 El log de Actions puede ser público: solo se imprimen rutas, títulos y textos de botones, nunca CUIT, claves ni nombres."""
-import os, re, shutil, smtplib, tempfile
+import os, re, shutil, smtplib, subprocess, tempfile, zipfile
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
@@ -197,6 +197,48 @@ def _pdf_de_fila(rcel, fila, outdir: Path):
     return pdf
 
 
+TXT = {"Cabecera": r"cabec", "Detalle": r"detalle", "Ventas": r"venta"}      # los que pide Efectores además del PDF
+
+
+def _leer_txt(archivo: Path):
+    """Los .txt de un comprimido de ARCA (.zip; a veces .rar, que abre el 7z de GitHub) → [(nombre, bytes)]."""
+    if zipfile.is_zipfile(archivo):
+        with zipfile.ZipFile(archivo) as z:
+            infos = [i for i in z.infolist() if i.filename.lower().endswith(".txt") and i.file_size < 5_000_000]
+            return [(re.split(r"[\\/]", i.filename)[-1], z.read(i)) for i in infos]
+    if archivo.suffix.lower() == ".txt":
+        return [(archivo.name, archivo.read_bytes())]
+    destino = archivo.parent / (archivo.name + "_abierto"); destino.mkdir()
+    try:
+        subprocess.run(["7z", "e", "-y", "-o" + str(destino), str(archivo)], check=True, timeout=60, capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        print("  aviso: no se pudo abrir el comprimido de ARCA"); return []
+    return [(f.name, f.read_bytes()) for f in destino.iterdir() if f.is_file() and not f.is_symlink() and f.suffix.lower() == ".txt"]
+
+
+def _bajar_txt(page, fila, outdir: Path):
+    """Botones "Exp." de la fila (columna "Exportar duplicado electrónico") → {"Cabecera": (nombre, bytes), …}, los que haya."""
+    from playwright.sync_api import TimeoutError as PWTimeout
+    botones = fila.locator("input[value*='Exp' i], a:has-text('Exp'), button:has-text('Exp'), [title*='Export' i], [onclick*='export' i]")
+    r = {}
+    print("  botones de exportar:", botones.count())
+    for i in range(min(botones.count(), 4)):
+        if len(r) == len(TXT):
+            break
+        try:
+            with page.expect_download(timeout=30_000) as d:
+                botones.nth(i).click()
+        except PWTimeout:
+            print("  aviso: un botón de exportar no entregó ningún archivo"); continue
+        archivo = outdir / ("exp%d" % i + Path(d.value.suggested_filename or "").suffix)
+        d.value.save_as(archivo)
+        for nombre, datos in _leer_txt(archivo):
+            clase = next((c for c, patron in TXT.items() if re.search(patron, nombre, re.I)), None)
+            if clase: r.setdefault(clase, (nombre, datos))
+    print("  archivos txt:", sorted(r))
+    return r
+
+
 MAX_FACTURAS = 25     # facturas que se abren por médico y período
 
 
@@ -240,7 +282,10 @@ def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
         elif f["tipo"] in factura_pdf.NOTAS_CREDITO:
             nota_credito = True
         elif f["tipo"] in factura_pdf.TIPOS:
-            del_periodo.append({**f, "pdf": datos, "pdf_nombre": archivo.name if archivo.name != "factura.pdf" else None})
+            if not filas.nth(i).is_visible():
+                rcel.goto(menu); _esperar(rcel)
+                filas, _ = _buscar(rcel, desde, hasta, paso)
+            del_periodo.append({**f, "txt": _bajar_txt(rcel, filas.nth(i), carpeta), "pdf": datos, "pdf_nombre": archivo.name if archivo.name != "factura.pdf" else None})
     return del_periodo, sorted(otros), nota_credito
 
 

@@ -38,8 +38,9 @@ Si el período todavía no está liquidado, lo avisa.
 ## Facturas de ARCA a Efectores (menú ⋯ → 🧾 Facturas ARCA → Efectores, o varios médicos → 🏛️ ARCA → Efectores)
 1. **Traer de ARCA:** el robot baja de Comprobantes en línea las facturas hechas a PAMI cuyo *Período facturado* es el elegido.
    Número, importe, CAE y receptor salen del código QR del PDF. Quedan en la tabla `facturas_arca`, con el PDF para descargar.
+   También baja los .txt Cabecera, Detalle y Ventas (botón "Exp." de cada factura, columna "Exportar duplicado electrónico").
 2. **Cargar en Efectores:** el usuario revisa, tilda y confirma. El robot entra a Facturación → Presentar Factura, busca el comprobante
-   *pendiente de carga* por ese importe exacto, completa CAE, número, tipo y fecha y adjunta el PDF. Si algo no coincide, no presenta nada.
+   *pendiente de carga* por ese importe exacto, completa CAE, número, tipo y fecha y adjunta el PDF y los .txt. Si algo no coincide, no presenta nada.
 - **Activación (una sola vez):** Supabase → SQL Editor → pegar y ejecutar `facturas-api/setup_arca_efectores.sql`.
 - **Arranca en modo prueba:** completa todo en Efectores pero no toca *Confirmar*. Para presentar de verdad: GitHub → Settings →
   Secrets and variables → Actions → **Variables** → `CARGA_EFECTORES` = `real`.

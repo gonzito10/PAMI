@@ -149,13 +149,17 @@ def traer_de_arca(p, m, cerrar):
                           headers={**H, "Prefer": "resolution=merge-duplicates,return=minimal"},
                           json={"medico_id": p["medico_id"], "periodo": f["periodo"], "tipo": f["tipo"], "punto_venta": f["punto_venta"],
                                 "numero": f["numero"], "fecha": f["fecha"], "cae": f["cae"], "importe": str(f["importe"]),
-                                "pdf": base64.b64encode(f["pdf"]).decode(), "pdf_nombre": f["pdf_nombre"], "traida": iso(ahora())})
+                                "pdf": base64.b64encode(f["pdf"]).decode(), "pdf_nombre": f["pdf_nombre"],
+                                "txt": {k: {"nombre": n, "b64": base64.b64encode(d).decode()} for k, (n, d) in f["txt"].items()}, "traida": iso(ahora())})
         r.raise_for_status()
     if not facturas:
         vistos = ", ".join(nombre_periodo(x) if "-" in x else x for x in otros)
         cerrar("sin_facturas", "No hay facturas a PAMI de ese período en ARCA." + (f" Hay de: {vistos}." if vistos else ""))
     else:
-        cerrar("ok", "Ojo: también hay una nota de crédito a PAMI en ese período." if nota_credito else None)
+        avisos = ["Ojo: también hay una nota de crédito a PAMI en ese período."] if nota_credito else []
+        faltan = sorted({c for f in facturas for c in arca_core.TXT if c not in f["txt"]})
+        if faltan: avisos.append("ARCA no entregó los archivos " + ", ".join(faltan) + " (.txt).")
+        cerrar("ok", " ".join(avisos) or None)
 
 
 def cargar_en_efectores(p, m, cerrar):
@@ -174,9 +178,10 @@ def cargar_en_efectores(p, m, cerrar):
         marcar("confirmando"); confirmo[0] = True
 
     try:
-        otros = efectores_core.cargar_factura(
+        faltan = efectores_core.cargar_factura(
             m["usuario"].strip(), m["contrasena"], {**f, "importe": Decimal(str(f["importe"])).quantize(Decimal("0.01")), "cuit": cuit_de(m) or ""},
-            base64.b64decode(f["pdf"]), confirmar=CARGA_REAL, antes_de_confirmar=antes_de_confirmar)
+            base64.b64decode(f["pdf"]),
+            {k: (x["nombre"], base64.b64decode(x["b64"])) for k, x in (f.get("txt") or {}).items()}, confirmar=CARGA_REAL, antes_de_confirmar=antes_de_confirmar)
     except efectores_core.YaPresentada as e:
         marcar("cargada"); cerrar("ok", str(e)); return
     except efectores_core.FacturaNoAceptada:
@@ -188,7 +193,7 @@ def cargar_en_efectores(p, m, cerrar):
         marcar("cargada", cargada_at=iso(ahora())); cerrar("ok", "Factura cargada en Efectores.")
     else:
         cerrar("ok", "Prueba correcta: se completaron los datos pero no se confirmó en Efectores."
-                     + (" El recuadro también tiene lugar para " + ", ".join(otros) + " (.txt), que quedaron vacíos." if otros else ""))
+                     + (" Faltaron los archivos " + ", ".join(faltan) + " (.txt)." if faltan else ""))
 
 
 def procesar_arca_efectores():

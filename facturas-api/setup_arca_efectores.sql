@@ -22,6 +22,8 @@ create table if not exists facturas_arca (
   traida           timestamptz not null default now(),
   unique (medico_id, tipo, punto_venta, numero)
 );
+-- Cabecera, Detalle y Ventas: {"Cabecera": {"nombre": "…_CABECERA.txt", "b64": "…"}, …}
+alter table facturas_arca add column if not exists txt jsonb;
 create index if not exists facturas_arca_periodo on facturas_arca (periodo, medico_id);
 
 -- Pedidos: 'traer' = bajar de ARCA las facturas a PAMI del período; 'cargar' = presentar una en Efectores.
