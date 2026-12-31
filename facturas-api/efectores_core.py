@@ -235,12 +235,17 @@ def _filas_liquidacion(page):
     return filas
 
 
-def _consultar_importe(page, periodo):
+def _url_facturacion(page):
     link = page.locator("a[href*='hb_prestadores.php']").first
     if not link.count():
         _describir(page)
         raise ValueError("No se encontró la opción Facturación en el menú de Efectores.")
-    page.goto(link.evaluate("a => a.href"))
+    return link.evaluate("a => a.href")
+
+
+def _filtrar_facturacion(page, periodo, url=None):
+    """Abre Facturación, elige el período y todos los conceptos y toca BUSCAR. Devuelve si había control de período."""
+    page.goto(url or _url_facturacion(page))
     page.wait_for_load_state("networkidle")
 
     marco = _marco_facturacion(page)
@@ -286,7 +291,11 @@ def _consultar_importe(page, periodo):
     boton.evaluate("b => b.click()")
     page.wait_for_timeout(3000)
     page.wait_for_load_state("networkidle")
+    return bool(sel_periodo)
 
+
+def _consultar_importe(page, periodo):
+    sel_periodo = _filtrar_facturacion(page, periodo)
     montos = {}
     for _ in range(15):          # la tabla puede tardar en dibujarse
         montos = leer_liquidaciones(_filas_liquidacion(page))
@@ -303,6 +312,11 @@ def _consultar_importe(page, periodo):
 def obtener_importe(usuario, contrasena, periodo):
     """Total liquidado del período ('AAAA-MM'), con todos los conceptos. Solo consulta: no modifica nada en Efectores.
     Lanza SinFacturacion si el período todavía no está liquidado."""
+    return _con_sesion(usuario, contrasena, lambda page: _consultar_importe(page, periodo))
+
+
+def _con_sesion(usuario, contrasena, accion):
+    """Entra a Efectores con el usuario del médico y ejecuta accion(página)."""
     from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
     with sync_playwright() as p:
@@ -313,12 +327,245 @@ def obtener_importe(usuario, contrasena, periodo):
             page = ctx.new_page(); page.set_default_timeout(30_000)
             page.on("dialog", lambda d: d.accept())
             _ingresar(page, usuario, contrasena)
-            return _consultar_importe(page, periodo)
+            return accion(page)
         except PWTimeout:
             if page: _describir(page)
             raise ValueError("Efectores no respondió a tiempo. Reintentá más tarde.")
         finally:
             browser.close()
+
+
+# ── Presentar en Efectores una factura ya emitida: Facturación > Presentar Factura ──
+# Según el instructivo de PAMI: elegir el comprobante pendiente, completar CAE, número, tipo y fecha, adjuntar y Confirmar.
+
+class YaPresentada(ValueError):
+    """Efectores ya tiene presentado un comprobante por ese importe."""
+
+
+class FacturaNoAceptada(ValueError):
+    """Se confirmó, pero Efectores la sigue mostrando pendiente de carga."""
+
+
+_PENDIENTE = re.compile(r"pendiente\s+de\s+carga|refacturar", re.I)
+_PRESENTADA = re.compile(r"\bpendiente\b(?!\s+de\s+carga)|\brecibid[oa]\b|\bcontabilizad[oa]\b|\bpagad[oa]\b", re.I)
+
+# Filas visibles con algún importe
+_JS_COMPROBANTES = r"""() => [...document.querySelectorAll('tr')].map((tr, i) => ({tr, i}))
+  .filter(x => !x.tr.querySelector('table') && x.tr.offsetParent !== null && /\d[.,]\d{2}\b/.test(x.tr.innerText))
+  .map(x => ({i: x.i, texto: x.tr.innerText.replace(/\s+/g, ' ').trim()}))"""
+
+# Campos del recuadro "Cargar factura" (el que tiene el CAE y los archivos; el filtro de atrás tiene campos con los mismos nombres).
+# Cada uno con el texto que lo identifica: su etiqueta o el primer texto que tiene antes, id y name. Nunca devuelve valores.
+_JS_CAMPOS = r"""() => {
+  const todos = [...document.querySelectorAll('input, select')], limpio = t => (t || '').replace(/\s+/g, ' ').trim();
+  const rotulo = e => {
+    const lab = e.id && document.querySelector('label[for="' + CSS.escape(e.id) + '"]');
+    if (lab && limpio(lab.innerText)) return limpio(lab.innerText);
+    for (let n = e, k = 0; n && n !== document.body && k < 5; n = n.parentElement, k++)
+      for (let h = n.previousElementSibling; h; h = h.previousElementSibling)
+        if (!h.matches('input, select, button, a, script') && !h.querySelector('input, select, button, a') && limpio(h.innerText)) return limpio(h.innerText);
+    return '';
+  };
+  const texto = e => limpio([rotulo(e), e.placeholder, e.title, e.id, e.name].filter(Boolean).join(' | ')).slice(0, 160);
+  const visible = e => e.offsetParent !== null || e.getClientRects().length > 0;
+  const cae = todos.find(e => e.tagName === 'INPUT' && visible(e) && /\bcae\b|_cae\b|\bcae_/i.test(texto(e)));
+  if (!cae) return [];
+  let caja = cae.parentElement;
+  while (caja !== document.body && !caja.querySelector('input[type=file]')) caja = caja.parentElement;
+  return todos.map((e, i) => ({e, i})).filter(({e}) => caja.contains(e) && (e.type === 'file' ||
+      (visible(e) && !['hidden', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio'].includes(e.type))))
+    .map(({e, i}) => ({i, clase: e.tagName === 'SELECT' ? 'select' : e.type, max: e.maxLength > 0 ? e.maxLength : 0, texto: texto(e),
+      opciones: e.tagName === 'SELECT' ? [...e.options].map(o => limpio(o.textContent)) : []}));
+}"""
+
+# Marca el único control de la última celda ("Documento") de la fila: el ícono para subir la factura. Devuelve cuántos hay.
+_JS_MARCAR_SUBIR = """tr => {
+  const sel = 'a, button, input, img, i, svg, [onclick]', celda = tr.cells[tr.cells.length - 1];
+  const c = [...celda.querySelectorAll(sel)].filter(e => e.getClientRects().length && !(e.parentElement.closest(sel) && celda.contains(e.parentElement.closest(sel))));
+  if (c.length === 1) c[0].setAttribute('data-subir-factura', '1');
+  return c.length;
+}"""
+
+
+def _importes(texto):
+    """Importes de un texto. Esta pantalla los muestra con punto decimal ('$ 277863.85'); se acepta también '277.863,85'."""
+    r = set()
+    for m in re.findall(r"(?<![\d.,])\d[\d.,]*[.,]\d{2}(?![\d.,])", texto):
+        if re.fullmatch(r"\d+\.\d{2}|\d{1,3}(,\d{3})+\.\d{2}", m): r.add(Decimal(m.replace(",", "")))
+        elif _monto(m) is not None: r.add(_monto(m))
+    return r
+
+
+def elegir_comprobante(filas, importe):
+    """De las filas de "Detalle de facturación", el índice de la única pendiente de carga por ese importe exacto."""
+    mismas = [f for f in filas if importe in _importes(f["texto"])]
+    libres = [f for f in mismas if _PENDIENTE.search(f["texto"])]
+    if len(libres) == 1:
+        return libres[0]["i"]
+    if len(libres) > 1:
+        raise ValueError("Efectores tiene más de un comprobante pendiente por ese importe. Cargalo a mano.")
+    if any(_PRESENTADA.search(f["texto"]) for f in mismas):
+        raise YaPresentada("Efectores ya tiene presentado un comprobante por ese importe en el período.")
+    raise ValueError("Efectores no tiene ningún comprobante pendiente de carga por el importe de esta factura.")
+
+
+_CAMPOS = {"cae": r"\bcae\b|_cae\b|\bcae_", "tipo": r"tipo\W*(de\W*)?(comp|cbte)|tipo_?c", "fecha": r"fecha.*emisi|emisi.*fecha|f_?emision",
+           "numero": r"(n[°ºo]|nro|n[uú]mero)\W*(de\W*)?(comp|cbte)|(comp|cbte)\w*\W*(n[°ºo]|nro|n[uú]mero)|nro_?c"}
+
+
+def ubicar_campos(campos):
+    """{'cae': campo, 'numero': campo, …, 'archivos': {'pdf': campo, 'Cabecera': campo…}}. Falla ante cualquier duda."""
+    r, archivos = {}, {}
+    for clave, patron in _CAMPOS.items():
+        hay = [c for c in campos if c["clase"] != "file" and re.search(patron, c["texto"], re.I)]
+        if clave == "numero" and len(hay) == 2:       # [punto de venta] [número]
+            r["punto_venta"] = hay.pop(0)
+        if len(hay) > 1:
+            raise ValueError("No se pudo reconocer con seguridad el campo %s en Efectores." % clave.replace("_", " "))
+        if hay: r[clave] = hay[0]
+    faltan = [k for k in ("cae", "numero", "tipo", "fecha") if k not in r]
+    if faltan:
+        raise ValueError("No se encontraron en Efectores los campos: " + ", ".join(faltan) + ".")
+    files = [c for c in campos if c["clase"] == "file"]
+    for c in files:
+        nombre = next((n for n in ("Cabecera", "Detalle", "Ventas", "pdf") if re.search(n, c["texto"], re.I)), None)
+        if not nombre and len(files) == 1: nombre = "pdf"
+        if not nombre or nombre in archivos:
+            raise ValueError("No se pudo reconocer con seguridad dónde se adjunta el PDF en Efectores.")
+        archivos[nombre] = c
+    if "pdf" not in archivos:
+        raise ValueError("No se encontró en Efectores dónde se adjunta el PDF.")
+    return {**r, "archivos": archivos}
+
+
+def opcion_tipo(opciones, tipo):
+    """Índice de la opción que corresponde al código de ARCA (11 → 'Factura C', '011 - FACTURA C', 'FC C')."""
+    from factura_pdf import TIPOS
+    clase, letra = TIPOS[tipo].split()
+    patron = r"^\W*(0*%d\W+)?(%s)\W*%s\b" % (tipo, "factura|fact?|fc" if clase == "Factura" else "recibo|rec|rc", letra)
+    hay = [i for i, o in enumerate(opciones) if re.search(patron, o, re.I)]
+    if len(hay) != 1:
+        raise ValueError("Efectores no ofrece el tipo de comprobante %s." % TIPOS[tipo])
+    return hay[0]
+
+
+def _marcos(page):
+    return [f for p in page.context.pages for f in p.frames]
+
+
+def _esperar_en_marcos(page, buscar, segundos=20):
+    """Prueba buscar(marco) en todos los marcos y ventanas hasta que alguno devuelva algo."""
+    for _ in range(segundos * 2):
+        for f in _marcos(page):
+            try:
+                r = buscar(f)
+                if r: return f, r
+            except ValueError:
+                raise
+            except Exception:       # marco recargándose
+                pass
+        page.wait_for_timeout(500)
+    return None, None
+
+
+def _click_visible(marco, patron):
+    rx = re.compile(patron, re.I)
+    for loc in (marco.get_by_role("button", name=rx), marco.get_by_role("link", name=rx), marco.get_by_text(rx)):
+        for i in range(min(loc.count(), 5)):
+            if loc.nth(i).is_visible():
+                loc.nth(i).click(); return True
+    return False
+
+
+def _abrir_comprobantes(page, url, periodo, importe):
+    """Facturación → Presentar Factura. Devuelve (marco, índice de fila del comprobante pendiente por ese importe)."""
+    for otra in page.context.pages:       # ventanas de una vuelta anterior: mostrarían datos viejos
+        if otra != page: otra.close()
+    _filtrar_facturacion(page, periodo, url)
+    marco, _ = _esperar_en_marcos(page, lambda f: _click_visible(f, r"presentar\s+factura"))
+    if not marco:
+        _describir(page)
+        raise ValueError("Efectores no muestra el botón Presentar Factura para ese período.")
+    page.wait_for_timeout(3000)
+    con_estado = lambda f: [x for x in f.evaluate(_JS_COMPROBANTES) if _PENDIENTE.search(x["texto"]) or _PRESENTADA.search(x["texto"])]
+    marco, filas = _esperar_en_marcos(page, con_estado)
+    if not marco:
+        _describir(page)
+        raise ValueError("No se pudo leer el Detalle de facturación de Efectores.")
+    print("  comprobantes en el detalle:", len(filas))
+    return marco, elegir_comprobante(filas, importe)
+
+
+def _completar(marco, factura, pdf, txt):
+    from datetime import date
+    campos = marco.evaluate(_JS_CAMPOS)
+    print("  diag campos:", [(c["clase"], c["max"], re.sub(r"\d{3,}", "#", c["texto"])) for c in campos][:40])
+    u = ubicar_campos(campos)
+    faltan = [n for n in u["archivos"] if n != "pdf" and n not in txt]
+    el = lambda c: marco.locator("input, select").nth(c["i"])
+    pto, nro = "%05d" % factura["punto_venta"], "%08d" % factura["numero"]
+    fecha = date.fromisoformat(factura["fecha"])
+
+    def escribir(c, valor):
+        if c["clase"] == "date": el(c).fill(valor); return
+        if c["max"] and len(valor) > c["max"]:
+            raise ValueError("Un dato de la factura no entra en el campo de Efectores.")
+        el(c).evaluate("""(e, v) => { e.removeAttribute('readonly'); e.value = v;
+            for (const t of ['input', 'change', 'blur']) e.dispatchEvent(new Event(t, {bubbles: true})); }""", valor)
+
+    escribir(u["cae"], factura["cae"])
+    if u["tipo"]["clase"] != "select":
+        raise ValueError("El tipo de comprobante de Efectores no es una lista.")
+    el(u["tipo"]).select_option(index=opcion_tipo(u["tipo"]["opciones"], factura["tipo"]))
+    if "punto_venta" in u:
+        largo = u["punto_venta"]["max"]               # Efectores puede pedir 4 dígitos (0002) y ARCA usa 5 (00002)
+        escribir(u["punto_venta"], str(factura["punto_venta"]).zfill(4) if largo == 4 else pto); escribir(u["numero"], nro)
+    else:
+        escribir(u["numero"], f"{pto}-{nro}" if not u["numero"]["max"] or u["numero"]["max"] >= 14 else pto + nro)
+    escribir(u["fecha"], fecha.isoformat() if u["fecha"]["clase"] == "date" else fecha.strftime("%d/%m/%Y"))
+    el(u["archivos"]["pdf"]).set_input_files({"name": factura.get("pdf_nombre") or "%s_%03d_%s_%s.pdf" % (factura["cuit"], factura["tipo"], pto, nro),
+                                              "mimeType": "application/pdf", "buffer": pdf})
+    for n in ("Cabecera", "Detalle", "Ventas"):        # en el orden que pide PAMI y con el nombre original
+        if n in u["archivos"] and n in txt:
+            el(u["archivos"][n]).set_input_files({"name": txt[n][0], "mimeType": "text/plain", "buffer": txt[n][1]})
+    return faltan
+
+
+def cargar_factura(usuario, contrasena, factura, pdf, txt=None, confirmar=False, antes_de_confirmar=lambda: None):
+    """Presenta la factura en Efectores. Con confirmar=False completa todo pero NO toca Confirmar (modo prueba).
+    txt: {"Cabecera": (nombre, bytes), "Detalle": …, "Ventas": …}. Devuelve los que Efectores pide y no están; si falta alguno no confirma. Después de confirmar, vuelve a entrar al detalle
+    y solo termina bien si Efectores muestra el comprobante como presentado."""
+    def accion(page):
+        page.context.on("page", lambda p: p.on("dialog", lambda d: d.accept() if confirmar else d.dismiss()))
+        url = _url_facturacion(page)      # se guarda: después de confirmar puede no estar el menú
+        marco, i = _abrir_comprobantes(page, url, factura["periodo"], factura["importe"])
+        hay_cae = lambda f: any(re.search(_CAMPOS["cae"], c["texto"], re.I) for c in f.evaluate(_JS_CAMPOS))
+        if not hay_cae(marco):
+            fila = marco.locator("tr").nth(i)
+            controles = fila.evaluate(_JS_MARCAR_SUBIR)
+            if controles != 1:
+                print("  diag controles en la fila:", controles); _describir(page)
+                raise ValueError("No se pudo reconocer cómo abrir la carga del comprobante en Efectores.")
+            fila.locator("[data-subir-factura]").click()
+            marco, _ = _esperar_en_marcos(page, hay_cae)
+            if not marco:
+                _describir(page)
+                raise ValueError("Efectores no abrió los campos para cargar la factura.")
+        faltan = _completar(marco, factura, pdf, txt or {})
+        if not confirmar:
+            return faltan
+        if faltan:
+            raise ValueError("Faltan los archivos " + ", ".join(faltan) + " (.txt) que pide Efectores. Volvé a buscar la factura en ARCA.")
+        antes_de_confirmar()
+        if not _click_visible(marco, r"^\s*confirmar\s*$"):
+            raise ValueError("No se encontró el botón Confirmar en Efectores.")
+        page.wait_for_timeout(5000)
+        try:
+            _abrir_comprobantes(page, url, factura["periodo"], factura["importe"])
+        except YaPresentada:
+            return []
+        raise FacturaNoAceptada("Efectores no aceptó la factura: sigue pendiente de carga.")
+    return _con_sesion(usuario, contrasena, accion)
 
 
 # ── Lectura del Excel (mismo criterio que padron_pami.html: sin encabezado, sin filas vacías) ──

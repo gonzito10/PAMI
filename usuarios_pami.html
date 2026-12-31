@@ -169,6 +169,11 @@
   .bulk-item .st.ok { color: var(--green); } .bulk-item .st.err { color: var(--danger); }
   .importe-monto { font-family: var(--mono); font-size: 30px; font-weight: 600; color: var(--green); text-align: center; padding: 10px 0 22px; }
   .importe-periodo { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 11px 13px; font-size: 16px; font-family: var(--sans); }
+  /* facturas de ARCA a Efectores */
+  .arca-medico { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 13px; display: grid; gap: 8px; }
+  .arca-medico .st { font-size: 12px; color: var(--text-muted); } .arca-medico .st.ok { color: var(--green); } .arca-medico .st.err { color: var(--danger); } .arca-medico .st.warn { color: var(--warn); }
+  .arca-fac { display: grid; grid-template-columns: 20px 1fr auto; gap: 4px 10px; align-items: center; border-top: 1px solid var(--border); padding-top: 8px; }
+  .arca-fac .st { grid-column: 2 / -1; }
   /* modal de factura */
   .fac-resumen { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 20px; display: grid; gap: 8px; }
   .fac-resumen div { display: flex; justify-content: space-between; gap: 16px; font-size: 13.5px; }
@@ -287,6 +292,7 @@
   <button class="btn btn-primary" onclick="abrirLote('actualizar')">🔄 Actualizar padrones</button>
   <button class="btn btn-primary" onclick="abrirLote('enviar')">✉ Enviar padrones</button>
   <button class="btn btn-primary" onclick="abrirImportes()">💲 Importes a facturar</button>
+  <button class="btn btn-primary" onclick="abrirArca()">🏛️ ARCA → Efectores</button>
   <button class="btn btn-success" onclick="abrirMasivo()">🧾 Enviar facturas</button>
   <button class="btn btn-ghost" onclick="selTodos(false)">Limpiar</button>
 </div>
@@ -319,6 +325,19 @@
       <select id="importesPeriodo" class="importe-periodo" onchange="refrescarImportes()"></select>
     </div>
     <div id="importesBody"></div>
+  </div>
+</div>
+
+<!-- FACTURAS DE ARCA A EFECTORES -->
+<div class="modal-overlay" id="arcaModal">
+  <div class="modal" style="max-width:680px">
+    <button class="modal-close" onclick="cerrarArca()">✕</button>
+    <div class="modal-title"><span>🏛️</span> Facturas de ARCA a Efectores</div>
+    <div class="form-group" style="margin-bottom:16px">
+      <label for="arcaPeriodo">Período facturado</label>
+      <select id="arcaPeriodo" class="importe-periodo" onchange="refrescarArca()"></select>
+    </div>
+    <div id="arcaBody"></div>
   </div>
 </div>
 
@@ -1057,6 +1076,164 @@ function pdfImportes() {
   doc.save(`IMPORTES PAMI ${periodo}.pdf`);
 }
 
+// ─── FACTURAS DE ARCA A EFECTORES ─────────────────────────────────────────
+// Paso 1: traer de ARCA las facturas hechas a PAMI por el período (quedan guardadas con su PDF).
+// Paso 2: el usuario las revisa, las tilda y se cargan en Efectores > Facturación > Presentar Factura.
+let arcaSel = [];              // médicos elegidos al abrir el recuadro
+let arcaFacturas = [];         // facturas del período elegido
+let arcaTraer = {};            // medico_id → último pedido "traer"
+let arcaCargar = {};           // factura_id → último pedido "cargar"
+let arcaLiquidado = {};        // medico_id → importe liquidado ya consultado en Efectores
+let arcaTildadas = new Set();
+let arcaTurno = 0;             // cambia al abrir, cerrar o cambiar de período: descarta respuestas viejas
+let arcaConfirmando = false;
+let timerArca = null;
+const TIPOS_ARCA = { 1: 'Factura A', 4: 'Recibo A', 6: 'Factura B', 9: 'Recibo B', 11: 'Factura C', 15: 'Recibo C', 51: 'Factura M' };
+const nroArca = (f) => `${String(f.punto_venta).padStart(5, '0')}-${String(f.numero).padStart(8, '0')}`;
+
+function cerrarArca() { arcaTurno++; clearTimeout(timerArca); closeModal('arcaModal'); }
+function abrirArca(id) {
+  arcaSel = data.filter(r => id ? String(r.id) === String(id) : seleccion.has(String(r.id)))
+    .sort((a, b) => (a.nombre||'').trim().localeCompare((b.nombre||'').trim(), 'es'));
+  if (!arcaSel.length) return;
+  document.getElementById('arcaPeriodo').innerHTML = opcionesPeriodo();
+  openModal('arcaModal');
+  refrescarArca();
+}
+async function refrescarArca() {
+  const turno = ++arcaTurno;
+  clearTimeout(timerArca); arcaTildadas.clear(); arcaConfirmando = false;
+  document.getElementById('arcaBody').innerHTML = '<div class="fac-progreso"><div class="spinner"></div><div>Buscando facturas guardadas…</div></div>';
+  await leerArca(turno);
+}
+
+async function leerArca(turno) {
+  const periodo = document.getElementById('arcaPeriodo').value, ids = arcaSel.map(r => String(r.id));
+  const fac = [], cola = [], imp = [];
+  let error = null;
+  for (let i = 0; i < ids.length && !error; i += 100) {
+    const de = (t, campos) => db.from(t).select(campos).eq('periodo', periodo).in('medico_id', ids.slice(i, i + 100));
+    const [a, b, c] = await Promise.all([
+      de('facturas_arca', 'id,medico_id,tipo,punto_venta,numero,fecha,importe,efectores_estado,cargada_at').order('fecha'),
+      de('arca_efectores_cola', 'medico_id,accion,factura_id,estado,detalle,creado').order('creado', { ascending: false }).limit(1000),
+      de('importes_cola', 'medico_id,estado,importe').eq('estado', 'ok').order('creado', { ascending: false }).limit(1000),
+    ]);
+    error = a.error || b.error;
+    fac.push(...(a.data || [])); cola.push(...(b.data || [])); imp.push(...(c.data || []));
+  }
+  if (turno !== arcaTurno) return;
+  if (error) {
+    const falta = /facturas_arca|arca_efectores_cola|relation|schema cache/i.test(error.message);
+    document.getElementById('arcaBody').innerHTML = `<div class="confirm-text" style="color:var(--danger)">${escHtml(falta ? 'Falta ejecutar facturas-api/setup_arca_efectores.sql en Supabase.' : 'No se pudieron leer las facturas: ' + error.message)}</div>
+      <div class="modal-footer" style="margin-top:0"><button class="btn btn-ghost" onclick="cerrarArca()">Cerrar</button><button class="btn btn-primary" onclick="refrescarArca()">Reintentar</button></div>`;
+    return;
+  }
+  arcaFacturas = fac; arcaTraer = {}; arcaCargar = {}; arcaLiquidado = {};
+  cola.forEach(x => { const [m, k] = x.accion === 'traer' ? [arcaTraer, x.medico_id] : [arcaCargar, x.factura_id]; if (!m[k]) m[k] = x; });
+  imp.forEach(x => { if (!(x.medico_id in arcaLiquidado)) arcaLiquidado[x.medico_id] = Number(x.importe); });
+  arcaTildadas = new Set([...arcaTildadas].filter(id => fac.some(f => f.id === id && sePuedeCargar(f))));
+  if (!arcaConfirmando) pintarArca();
+  if ([...Object.values(arcaTraer), ...Object.values(arcaCargar)].some(enCurso)) timerArca = setTimeout(() => leerArca(turno), 8000);
+}
+
+const facturasDe = (r) => arcaFacturas.filter(f => f.medico_id === String(r.id));
+const faltaParaArca = (r) => [!cuitDe(r) && 'CUIT', !(r.clave_afip||'').trim() && 'Clave AFIP'].filter(Boolean).join(', ');
+// Con la clave rechazada no se reintenta en tanda (ARCA bloquea la clave fiscal): se corrige y se pide desde ⋯
+const arcaRechazada = (r) => { const c = arcaTraer[String(r.id)]; return !!c && c.estado === 'error' && /rechaz|no acept/i.test(c.detalle || ''); };
+const sePuedeTraer = (r) => !faltaParaArca(r) && !enCurso(arcaTraer[String(r.id)]) && (arcaSel.length === 1 || !arcaRechazada(r));
+const medicoDe = (f) => arcaSel.find(r => String(r.id) === f.medico_id);
+const sePuedeCargar = (f) => f.efectores_estado !== 'cargada' && !enCurso(arcaCargar[f.id]) && !!medicoDe(f) && !faltaParaActualizar(medicoDe(f));
+
+function estadoTraer(r) {
+  const c = arcaTraer[String(r.id)], hay = facturasDe(r).length;
+  if (c && enCurso(c)) return ['', c.estado === 'procesando' ? '🔄 buscando en ARCA…' : '⏳ en cola'];
+  if (faltaParaArca(r)) return ['err', 'falta ' + faltaParaArca(r)];
+  if (!c) return ['', hay ? '' : 'sin buscar'];
+  if (c.estado === 'error') return ['err', c.detalle || 'falló la búsqueda'];
+  return [c.detalle ? 'warn' : '', c.detalle || ''];
+}
+function estadoCarga(f) {
+  const c = arcaCargar[f.id], r = medicoDe(f);
+  if (f.efectores_estado === 'cargada') return ['ok', '✔ Cargada en Efectores' + (f.cargada_at ? ' el ' + fechaCorta(f.cargada_at) : '')];
+  if (c && enCurso(c)) return ['', c.estado === 'procesando' ? '🔄 cargando en Efectores…' : '⏳ en cola para cargar'];
+  if (c && c.estado === 'error') return ['err', c.detalle || 'falló la carga'];
+  if (c && c.estado === 'ok') return ['ok', c.detalle || ''];
+  if (r && faltaParaActualizar(r)) return ['err', 'para cargarla falta ' + faltaParaActualizar(r)];
+  const liq = arcaLiquidado[f.medico_id];
+  if (liq === undefined) return ['', ''];
+  const total = facturasDe(r).reduce((t, x) => t + Number(x.importe), 0);
+  return Math.abs(total - liq) < 0.005 ? ['ok', 'Coincide con lo liquidado en Efectores'] : ['warn', `Lo liquidado en Efectores es ${pesos(liq)}`];
+}
+
+function pintarArca() {
+  const lista = document.querySelector('#arcaBody .bulk-list'), scroll = lista ? lista.scrollTop : 0;
+  const traer = arcaSel.filter(sePuedeTraer), nuevas = traer.filter(r => !facturasDe(r).length);
+  const n = arcaTildadas.size, espera = [...Object.values(arcaTraer), ...Object.values(arcaCargar)].filter(enCurso).length;
+  const aviso = ([cl, t]) => t ? `<span class="st ${cl}">${escHtml(t)}</span>` : '';
+  document.getElementById('arcaBody').innerHTML = `
+    <div class="bulk-list" style="max-height:360px">
+      ${arcaSel.map(r => `<div class="arca-medico"><div><b>${escHtml((r.nombre||'').trim())}</b> ${aviso(estadoTraer(r))}</div>
+        ${facturasDe(r).map(f => `<div class="arca-fac">
+          <input type="checkbox" class="chk" aria-label="Elegir factura ${nroArca(f)}" ${arcaTildadas.has(f.id) ? 'checked' : ''} ${sePuedeCargar(f) ? '' : 'disabled'} onchange="tildarArca('${f.id}', this.checked)">
+          <span>${TIPOS_ARCA[f.tipo] || 'Comprobante ' + f.tipo} ${nroArca(f)} · ${f.fecha.split('-').reverse().join('/')} · <b>${pesos(f.importe)}</b></span>
+          <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px" onclick="pdfArca('${f.id}')">📄 PDF</button>
+          ${aviso(estadoCarga(f))}</div>`).join('')}</div>`).join('')}
+    </div>
+    ${espera ? `<div class="confirm-text" style="margin-bottom:16px">Hay ${espera} en curso. Se hacen de a uno, 1 a 2 minutos cada uno. Podés cerrar este recuadro y volver más tarde.</div>` : ''}
+    <div class="modal-footer" style="margin-top:0;flex-wrap:wrap">
+      ${nuevas.length ? `<button class="btn btn-primary" onclick="traerArca(false)">⬇ Traer de ARCA${arcaSel.length > 1 ? ` (${nuevas.length})` : ''}</button>`
+                      : traer.length ? '<button class="btn btn-ghost" onclick="traerArca(true)">🔄 Volver a buscar en ARCA</button>' : ''}
+      <button class="btn btn-success" ${n ? '' : 'disabled'} onclick="confirmarCargaArca()">⬆ Cargar en Efectores${n ? ` (${n})` : ''}</button>
+    </div>`;
+  document.querySelector('#arcaBody .bulk-list').scrollTop = scroll;
+}
+function tildarArca(id, si) { si ? arcaTildadas.add(id) : arcaTildadas.delete(id); pintarArca(); }
+
+async function encolarArca(filas) {
+  document.querySelectorAll('#arcaBody .btn').forEach(b => b.disabled = true);      // evitar doble toque
+  const turno = arcaTurno;
+  const { error } = await db.from('arca_efectores_cola').insert(filas);
+  arcaConfirmando = false;
+  if (error) showToast('err', '❌', error.code === '23505' ? 'Alguna de esas facturas ya se está cargando.' : 'No se pudo poner en cola: ' + error.message);
+  else arcaTildadas.clear();
+  clearTimeout(timerArca);
+  if (turno === arcaTurno) await leerArca(turno);
+}
+function traerArca(todos) {
+  const periodo = document.getElementById('arcaPeriodo').value;
+  const filas = arcaSel.filter(r => sePuedeTraer(r) && (todos || !facturasDe(r).length))
+    .map(r => ({ medico_id: String(r.id), periodo, accion: 'traer', factura_id: null, estado: 'pendiente' }));
+  return filas.length ? encolarArca(filas) : undefined;
+}
+function confirmarCargaArca() {
+  const fs = arcaFacturas.filter(f => arcaTildadas.has(f.id));
+  if (!fs.length) return;
+  arcaConfirmando = true;
+  document.getElementById('arcaBody').innerHTML = `
+    <div class="confirm-text" style="margin-bottom:14px">Se ${fs.length > 1 ? `van a presentar estas ${fs.length} facturas` : 'va a presentar esta factura'} en Efectores por el período ${nombrePeriodo(document.getElementById('arcaPeriodo').value)}. Una vez presentada no se puede borrar desde acá. Mientras la carga esté en modo prueba, se completan los datos en Efectores pero no se confirma.</div>
+    <div class="bulk-list">${fs.map(f => `<div class="bulk-item"><span>${escHtml((medicoDe(f).nombre||'').trim())}<br><span class="st">${TIPOS_ARCA[f.tipo] || ''} ${nroArca(f)}</span></span><span class="st">${pesos(f.importe)}</span></div>`).join('')}</div>
+    <div class="modal-footer" style="margin-top:0">
+      <button class="btn btn-ghost" onclick="arcaConfirmando=false;pintarArca()">Volver</button>
+      <button class="btn btn-success" onclick="cargarArca()">⬆ Cargar en Efectores</button>
+    </div>`;
+}
+function cargarArca() {
+  const periodo = document.getElementById('arcaPeriodo').value;
+  const filas = arcaFacturas.filter(f => arcaTildadas.has(f.id) && sePuedeCargar(f))
+    .map(f => ({ medico_id: f.medico_id, periodo, accion: 'cargar', factura_id: f.id, estado: 'pendiente' }));
+  if (filas.length) return encolarArca(filas);
+  arcaConfirmando = false; pintarArca();
+}
+async function pdfArca(id) {
+  const f = arcaFacturas.find(x => x.id === id);
+  const { data: d, error } = await db.from('facturas_arca').select('pdf').eq('id', id).single();
+  if (error) { showToast('err', '❌', 'No se pudo bajar el PDF: ' + error.message); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(d.pdf), c => c.charCodeAt(0))], { type: 'application/pdf' }));
+  a.download = `${(medicoDe(f) ? medicoDe(f).nombre : '').trim()} ${TIPOS_ARCA[f.tipo] || ''} ${nroArca(f)}.pdf`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
 // ─── PADRONES EN LOTE ─────────────────────────────────────────────────────
 // "Actualizar padrones": un pedido por médico en padron_cola; GitHub Actions entra a Efectores de a uno.
 // "Enviar padrones": un pedido por médico en mails_cola (tipo padron_servidor); el servidor arma el Excel/PDF
@@ -1168,13 +1345,14 @@ function abrirMenu(ev, id) {
     <div class="titulo solo-movil">${escHtml(medico ? medico.nombre : '')}</div>
     <button class="solo-movil" onclick="cerrarMenu();abrirDetalleMedico('${id}')">📇 Ver datos y claves</button>
     <button onclick="cerrarMenu();abrirImporte('${id}')">💲 Importe a facturar</button>
+    <button onclick="cerrarMenu();abrirArca('${id}')">🧾 Facturas ARCA → Efectores</button>
     <button onclick="cerrarMenu();loginEfectores('${id}')">🔐 Ingresar a Efectores</button>
     <button onclick="cerrarMenu();ingresarArca('${id}')">🏛️ Ingresar a ARCA</button>
     <button onclick="cerrarMenu();openEdit('${id}')">✏️ Editar</button>
     <hr>
     <button class="danger" onclick="cerrarMenu();openDelete('${id}')">🗑️ Eliminar</button>`;
   const rc = ev.currentTarget.getBoundingClientRect();
-  m.style.top = Math.min(rc.bottom + 4, window.innerHeight - 240) + 'px';
+  m.style.top = Math.min(rc.bottom + 4, window.innerHeight - 280) + 'px';
   m.style.left = Math.max(8, rc.right - 190) + 'px';
   m.classList.add('open');
 }
@@ -1357,7 +1535,7 @@ function openModal(id) { document.getElementById(id).classList.add('active'); }
 function closeModal(id) { document.getElementById(id).classList.remove('active'); }
 // Los recuadros donde se cargan o confirman datos quedan fijos: solo se cierran
 // con Guardar/Cancelar (o la ✕), nunca por clickear afuera ni con Escape.
-const MODALES_FIJOS = new Set(['editModal', 'confirmModal', 'mailConfigModal', 'facturaModal', 'importeModal', 'importesModal']);
+const MODALES_FIJOS = new Set(['editModal', 'confirmModal', 'mailConfigModal', 'facturaModal', 'importeModal', 'importesModal', 'arcaModal']);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeModal('detailModal');
   if (e.key === 'Enter' && document.getElementById('editModal').classList.contains('active')) saveRecord();

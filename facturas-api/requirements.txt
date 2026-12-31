@@ -2,3 +2,6 @@ requests
 playwright==1.49.0
 xlrd==2.0.1
 fpdf2==2.9.0
+pypdfium2==4.30.0
+zxing-cpp==2.2.0
+Pillow==11.0.0
