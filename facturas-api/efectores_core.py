@@ -351,22 +351,49 @@ _PRESENTADA = re.compile(r"\bpendiente\b(?!\s+de\s+carga)|\brecibid[oa]\b|\bcont
 
 # Filas visibles con algún importe
 _JS_COMPROBANTES = r"""() => [...document.querySelectorAll('tr')].map((tr, i) => ({tr, i}))
-  .filter(x => !x.tr.querySelector('table') && x.tr.offsetParent !== null && /\d,\d{2}\b/.test(x.tr.innerText))
+  .filter(x => !x.tr.querySelector('table') && x.tr.offsetParent !== null && /\d[.,]\d{2}\b/.test(x.tr.innerText))
   .map(x => ({i: x.i, texto: x.tr.innerText.replace(/\s+/g, ' ').trim()}))"""
 
-# Campos visibles con el texto que los identifica (etiqueta, celda anterior, id y name). Nunca devuelve valores.
-_JS_CAMPOS = r"""() => [...document.querySelectorAll('input, select')].map((e, i) => ({e, i}))
-  .filter(({e}) => e.type === 'file' || (e.offsetParent !== null && !['hidden', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio'].includes(e.type)))
-  .map(({e, i}) => {
-    const lab = e.id && document.querySelector('label[for="' + CSS.escape(e.id) + '"]'), td = e.closest('td'), ant = td && td.previousElementSibling;
-    return {i, clase: e.tagName === 'SELECT' ? 'select' : e.type, max: e.maxLength > 0 ? e.maxLength : 0,
-      texto: [lab && lab.innerText, ant && ant.innerText, e.placeholder, e.title, e.id, e.name].filter(Boolean).join(' | ').replace(/\s+/g, ' ').slice(0, 160),
-      opciones: e.tagName === 'SELECT' ? [...e.options].map(o => o.textContent.replace(/\s+/g, ' ').trim()) : []};
-  })"""
+# Campos del recuadro "Cargar factura" (el que tiene el CAE y los archivos; el filtro de atrás tiene campos con los mismos nombres).
+# Cada uno con el texto que lo identifica: su etiqueta o el primer texto que tiene antes, id y name. Nunca devuelve valores.
+_JS_CAMPOS = r"""() => {
+  const todos = [...document.querySelectorAll('input, select')], limpio = t => (t || '').replace(/\s+/g, ' ').trim();
+  const rotulo = e => {
+    const lab = e.id && document.querySelector('label[for="' + CSS.escape(e.id) + '"]');
+    if (lab && limpio(lab.innerText)) return limpio(lab.innerText);
+    for (let n = e, k = 0; n && n !== document.body && k < 5; n = n.parentElement, k++)
+      for (let h = n.previousElementSibling; h; h = h.previousElementSibling)
+        if (!h.matches('input, select, button, a, script') && !h.querySelector('input, select, button, a') && limpio(h.innerText)) return limpio(h.innerText);
+    return '';
+  };
+  const texto = e => limpio([rotulo(e), e.placeholder, e.title, e.id, e.name].filter(Boolean).join(' | ')).slice(0, 160);
+  const visible = e => e.offsetParent !== null || e.getClientRects().length > 0;
+  const cae = todos.find(e => e.tagName === 'INPUT' && visible(e) && /\bcae\b|_cae\b|\bcae_/i.test(texto(e)));
+  if (!cae) return [];
+  let caja = cae.parentElement;
+  while (caja !== document.body && !caja.querySelector('input[type=file]')) caja = caja.parentElement;
+  return todos.map((e, i) => ({e, i})).filter(({e}) => caja.contains(e) && (e.type === 'file' ||
+      (visible(e) && !['hidden', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio'].includes(e.type))))
+    .map(({e, i}) => ({i, clase: e.tagName === 'SELECT' ? 'select' : e.type, max: e.maxLength > 0 ? e.maxLength : 0, texto: texto(e),
+      opciones: e.tagName === 'SELECT' ? [...e.options].map(o => limpio(o.textContent)) : []}));
+}"""
+
+# Marca el único control de la última celda ("Documento") de la fila: el ícono para subir la factura. Devuelve cuántos hay.
+_JS_MARCAR_SUBIR = """tr => {
+  const sel = 'a, button, input, img, i, svg, [onclick]', celda = tr.cells[tr.cells.length - 1];
+  const c = [...celda.querySelectorAll(sel)].filter(e => e.getClientRects().length && !(e.parentElement.closest(sel) && celda.contains(e.parentElement.closest(sel))));
+  if (c.length === 1) c[0].setAttribute('data-subir-factura', '1');
+  return c.length;
+}"""
 
 
 def _importes(texto):
-    return {_monto(m) for m in re.findall(r"\d[\d.]*,\d{2}\b", texto)} - {None}
+    """Importes de un texto. Esta pantalla los muestra con punto decimal ('$ 277863.85'); se acepta también '277.863,85'."""
+    r = set()
+    for m in re.findall(r"(?<![\d.,])\d[\d.,]*[.,]\d{2}(?![\d.,])", texto):
+        if re.fullmatch(r"\d+\.\d{2}|\d{1,3}(,\d{3})+\.\d{2}", m): r.add(Decimal(m.replace(",", "")))
+        elif _monto(m) is not None: r.add(_monto(m))
+    return r
 
 
 def elegir_comprobante(filas, importe):
@@ -383,7 +410,7 @@ def elegir_comprobante(filas, importe):
 
 
 _CAMPOS = {"cae": r"\bcae\b|_cae\b|\bcae_", "tipo": r"tipo\W*(de\W*)?(comp|cbte)|tipo_?c", "fecha": r"fecha.*emisi|emisi.*fecha|f_?emision",
-           "punto_venta": r"punto\W*(de\W*)?venta|pto\W*(de\W*)?v(en)?ta|p(un)?to_?v", "numero": r"(n[°ºo]|nro|n[uú]mero)\W*(de\W*)?(comp|cbte)|(comp|cbte)\w*\W*(n[°ºo]|nro|n[uú]mero)|nro_?c"}
+           "numero": r"(n[°ºo]|nro|n[uú]mero)\W*(de\W*)?(comp|cbte)|(comp|cbte)\w*\W*(n[°ºo]|nro|n[uú]mero)|nro_?c"}
 
 
 def ubicar_campos(campos):
@@ -391,6 +418,8 @@ def ubicar_campos(campos):
     r, archivos = {}, {}
     for clave, patron in _CAMPOS.items():
         hay = [c for c in campos if c["clase"] != "file" and re.search(patron, c["texto"], re.I)]
+        if clave == "numero" and len(hay) == 2:       # [punto de venta] [número]
+            r["punto_venta"] = hay.pop(0)
         if len(hay) > 1:
             raise ValueError("No se pudo reconocer con seguridad el campo %s en Efectores." % clave.replace("_", " "))
         if hay: r[clave] = hay[0]
@@ -489,11 +518,12 @@ def _completar(marco, factura, pdf):
         raise ValueError("El tipo de comprobante de Efectores no es una lista.")
     el(u["tipo"]).select_option(index=opcion_tipo(u["tipo"]["opciones"], factura["tipo"]))
     if "punto_venta" in u:
-        escribir(u["punto_venta"], pto); escribir(u["numero"], nro)
+        largo = u["punto_venta"]["max"]               # Efectores puede pedir 4 dígitos (0002) y ARCA usa 5 (00002)
+        escribir(u["punto_venta"], str(factura["punto_venta"]).zfill(4) if largo == 4 else pto); escribir(u["numero"], nro)
     else:
         escribir(u["numero"], f"{pto}-{nro}" if not u["numero"]["max"] or u["numero"]["max"] >= 14 else pto + nro)
     escribir(u["fecha"], fecha.isoformat() if u["fecha"]["clase"] == "date" else fecha.strftime("%d/%m/%Y"))
-    el(u["archivos"]["pdf"]).set_input_files({"name": "%s_%03d_%s_%s.pdf" % (factura["cuit"], factura["tipo"], pto, nro),
+    el(u["archivos"]["pdf"]).set_input_files({"name": factura.get("pdf_nombre") or "%s_%03d_%s_%s.pdf" % (factura["cuit"], factura["tipo"], pto, nro),
                                               "mimeType": "application/pdf", "buffer": pdf})
     return otros
 
@@ -509,14 +539,11 @@ def cargar_factura(usuario, contrasena, factura, pdf, confirmar=False, antes_de_
         hay_cae = lambda f: any(re.search(_CAMPOS["cae"], c["texto"], re.I) for c in f.evaluate(_JS_CAMPOS))
         if not hay_cae(marco):
             fila = marco.locator("tr").nth(i)
-            # el único control de la fila que no sea el importe (ese link baja un Excel)
-            ctl = fila.locator("a, button, input[type=button], input[type=image], input[type=submit], img[onclick]")
-            libres = [n for n in range(ctl.count()) if ctl.nth(n).is_visible() and not _importes(ctl.nth(n).inner_text())
-                      and not ctl.nth(n).locator("a, img[onclick]").count()]
-            if len(libres) != 1:
-                print("  diag controles en la fila:", len(libres)); _describir(page)
+            controles = fila.evaluate(_JS_MARCAR_SUBIR)
+            if controles != 1:
+                print("  diag controles en la fila:", controles); _describir(page)
                 raise ValueError("No se pudo reconocer cómo abrir la carga del comprobante en Efectores.")
-            ctl.nth(libres[0]).click()
+            fila.locator("[data-subir-factura]").click()
             marco, _ = _esperar_en_marcos(page, hay_cae)
             if not marco:
                 _describir(page)
@@ -524,8 +551,6 @@ def cargar_factura(usuario, contrasena, factura, pdf, confirmar=False, antes_de_
         otros = _completar(marco, factura, pdf)
         if not confirmar:
             return otros
-        if otros:
-            raise ValueError("Efectores pide además: " + ", ".join(otros) + ". Cargala a mano.")
         antes_de_confirmar()
         if not _click_visible(marco, r"^\s*confirmar\s*$"):
             raise ValueError("No se encontró el botón Confirmar en Efectores.")
@@ -534,7 +559,8 @@ def cargar_factura(usuario, contrasena, factura, pdf, confirmar=False, antes_de_
             _abrir_comprobantes(page, url, factura["periodo"], factura["importe"])
         except YaPresentada:
             return otros
-        raise FacturaNoAceptada("Efectores no aceptó la factura: sigue pendiente de carga.")
+        raise FacturaNoAceptada("Efectores no aceptó la factura: sigue pendiente de carga."
+                                + (" Puede que pida también los archivos " + ", ".join(otros) + "." if otros else ""))
     return _con_sesion(usuario, contrasena, accion)
 
 

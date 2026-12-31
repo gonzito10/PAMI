@@ -228,7 +228,8 @@ def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
         if n and not filas.nth(i).is_visible():      # para bajar la anterior hubo que entrar al detalle: volver a buscar
             rcel.goto(menu); _esperar(rcel)
             filas, _ = _buscar(rcel, desde, hasta, paso)
-        datos = _pdf_de_fila(rcel, filas.nth(i), carpeta).read_bytes()
+        archivo = _pdf_de_fila(rcel, filas.nth(i), carpeta)
+        datos = archivo.read_bytes()
         if datos[:4] != b"%PDF":
             raise ValueError("El archivo que entregó ARCA no es un PDF.")
         f = factura_pdf.leer(datos)
@@ -239,7 +240,7 @@ def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
         elif f["tipo"] in factura_pdf.NOTAS_CREDITO:
             nota_credito = True
         elif f["tipo"] in factura_pdf.TIPOS:
-            del_periodo.append({**f, "pdf": datos})
+            del_periodo.append({**f, "pdf": datos, "pdf_nombre": archivo.name if archivo.name != "factura.pdf" else None})
     return del_periodo, sorted(otros), nota_credito
 
 

@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qs, unquote, urlparse
 
-CUIT_PAMI = "30522762179"      # INSSJP
+CUIT_PAMI = "30522763922"      # INSSJP (según el manual de facturación de PAMI para médicos de cabecera)
 TIPOS = {1: "Factura A", 4: "Recibo A", 6: "Factura B", 9: "Recibo B", 11: "Factura C", 15: "Recibo C", 51: "Factura M"}
 NOTAS_CREDITO = {3, 8, 13, 53}
 

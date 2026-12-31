@@ -149,7 +149,7 @@ def traer_de_arca(p, m, cerrar):
                           headers={**H, "Prefer": "resolution=merge-duplicates,return=minimal"},
                           json={"medico_id": p["medico_id"], "periodo": f["periodo"], "tipo": f["tipo"], "punto_venta": f["punto_venta"],
                                 "numero": f["numero"], "fecha": f["fecha"], "cae": f["cae"], "importe": str(f["importe"]),
-                                "pdf": base64.b64encode(f["pdf"]).decode(), "traida": iso(ahora())})
+                                "pdf": base64.b64encode(f["pdf"]).decode(), "pdf_nombre": f["pdf_nombre"], "traida": iso(ahora())})
         r.raise_for_status()
     if not facturas:
         vistos = ", ".join(nombre_periodo(x) if "-" in x else x for x in otros)
@@ -188,7 +188,7 @@ def cargar_en_efectores(p, m, cerrar):
         marcar("cargada", cargada_at=iso(ahora())); cerrar("ok", "Factura cargada en Efectores.")
     else:
         cerrar("ok", "Prueba correcta: se completaron los datos pero no se confirmó en Efectores."
-                     + (" Efectores pide además: " + ", ".join(otros) + "." if otros else ""))
+                     + (" El recuadro también tiene lugar para " + ", ".join(otros) + " (.txt), que quedaron vacíos." if otros else ""))
 
 
 def procesar_arca_efectores():

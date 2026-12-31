@@ -16,6 +16,7 @@ create table if not exists facturas_arca (
   cae              text not null,
   importe          numeric(14,2) not null,
   pdf              text not null,                -- base64
+  pdf_nombre       text,                         -- nombre original: PAMI pide no cambiarlo
   efectores_estado text,                         -- null | confirmando (hay que verificar) | cargada
   cargada_at       timestamptz,
   traida           timestamptz not null default now(),
