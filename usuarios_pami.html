@@ -169,6 +169,7 @@
   .bulk-item .st.ok { color: var(--green); } .bulk-item .st.err { color: var(--danger); }
   .importe-monto { font-family: var(--mono); font-size: 30px; font-weight: 600; color: var(--green); text-align: center; padding: 10px 0 22px; }
   .importe-periodo { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 11px 13px; font-size: 16px; font-family: var(--sans); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
   /* facturas de ARCA a Efectores */
   .arca-medico { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 13px; display: grid; gap: 8px; }
   .arca-medico .st { font-size: 12px; color: var(--text-muted); } .arca-medico .st.ok { color: var(--green); } .arca-medico .st.err { color: var(--danger); } .arca-medico .st.warn { color: var(--warn); }
@@ -1187,7 +1188,7 @@ function pintarArca() {
     <div class="modal-footer" style="margin-top:0;flex-wrap:wrap">
       ${nuevas.length ? `<button class="btn btn-primary" onclick="traerArca(false)">⬇ Traer de ARCA${arcaSel.length > 1 ? ` (${nuevas.length})` : ''}</button>`
                       : traer.length ? '<button class="btn btn-ghost" onclick="traerArca(true)">🔄 Volver a buscar en ARCA</button>' : ''}
-      <button class="btn btn-success" ${n ? '' : 'disabled'} onclick="confirmarCargaArca()">⬆ Cargar en Efectores${n ? ` (${n})` : ''}</button>
+      <button class="btn btn-success" onclick="confirmarCargaArca()">⬆ Cargar en Efectores${n ? ` (${n})` : ''}</button>
     </div>`;
   document.querySelector('#arcaBody .bulk-list').scrollTop = scroll;
 }
@@ -1209,7 +1210,17 @@ function traerArca(todos) {
     .map(r => ({ medico_id: String(r.id), periodo, accion: 'traer', factura_id: null, estado: 'pendiente' }));
   return filas.length ? encolarArca(filas) : undefined;
 }
+// Sin ninguna tildada: si hay una sola para cargar se toma esa; si no, se dice qué falta (el botón nunca queda mudo)
+function faltaParaCargarArca() {
+  const libres = arcaFacturas.filter(sePuedeCargar);
+  if (libres.length === 1) { arcaTildadas.add(libres[0].id); return ''; }
+  if (libres.length) return 'Tildá las facturas que querés cargar';
+  if (!arcaFacturas.length) return 'Todavía no hay facturas de este período. Primero tocá "Traer de ARCA".';
+  return arcaFacturas.length === 1 ? estadoCarga(arcaFacturas[0])[1] || 'Esta factura no se puede cargar' : 'Ninguna de estas facturas se puede cargar: mirá el motivo debajo de cada una';
+}
 function confirmarCargaArca() {
+  const falta = arcaTildadas.size ? '' : faltaParaCargarArca();
+  if (falta) { showToast('warn', '⚠️', falta); return; }
   const fs = arcaFacturas.filter(f => arcaTildadas.has(f.id));
   if (!fs.length) return;
   arcaConfirmando = true;
