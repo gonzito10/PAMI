@@ -135,6 +135,14 @@
   .row-menu button:hover { background: var(--surface2); color: var(--text); }
   .row-menu button.danger:hover { color: var(--danger); }
   .row-menu hr { border: none; border-top: 1px solid var(--border); margin: 4px 0; }
+  /* marca manual: facturación cargada en Efectores */
+  .carga-barra { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 14px 32px 0; font-size: 13px; color: var(--text-dim); }
+  .carga-barra select { width: auto; padding: 6px 10px; font-size: 13px; }
+  .carga-barra b { color: var(--text); }
+  .icon-btn.pill.carga { white-space: nowrap; }
+  .icon-btn.pill.carga:hover { color: var(--green); border-color: var(--green); }
+  .icon-btn.pill.carga.si { color: var(--green); border-color: var(--green); background: rgba(16,185,129,.13); font-weight: 600; }
+  .icon-btn.pill.carga:disabled { opacity: .6; cursor: wait; }
   /* estado del último envío */
   .fac-estado { display: block; font-size: 11px; margin-top: 3px; font-family: var(--mono); color: var(--text-muted); }
   .fac-estado.ok { color: var(--green); }
@@ -256,6 +264,11 @@
   <button class="btn btn-ghost" id="btn-theme" onclick="toggleTheme()" title="Cambiar tema claro/oscuro">🌙</button>
 </div>
 <div class="chips" id="chips"></div>
+<div class="carga-barra">
+  <label for="cargaPeriodo">Facturación cargada en Efectores de</label>
+  <select id="cargaPeriodo" class="importe-periodo" onchange="cambiarPeriodoCarga()"></select>
+  <span id="cargaResumen"></span>
+</div>
 
 <div class="table-wrap">
   <table id="mainTable">
@@ -267,6 +280,7 @@
         <th onclick="sortBy('usuario')">Usuario PAMI</th>
         <th onclick="sortBy('contrasena')">Contraseña</th>
         <th onclick="sortBy('clave_afip')">Clave AFIP</th>
+        <th style="cursor:default">Carga en Efectores</th>
         <th style="width:100px; cursor:default;">Acciones</th>
       </tr>
     </thead>
@@ -480,6 +494,7 @@ let sortDir = 1;
 
 // ─── INIT ────────────────────────────────────────────────────────────────────
 async function init() {
+  document.getElementById('cargaPeriodo').innerHTML = opcionesPeriodo();
   setSyncState('loading', 'Esperando ingreso...');
   await requireLogin();
   setSyncState('loading', 'Conectando...');
@@ -517,7 +532,7 @@ async function cargarCola() {
     colaPorMedico = {};
     (c || []).forEach(x => { if (!colaPorMedico[x.medico_id]) colaPorMedico[x.medico_id] = x; });
   } catch(e) { colaPorMedico = {}; }
-  await cargarImportes();
+  await Promise.all([cargarImportes(), leerCargas()]);
   await cargarPadrones();
 }
 
@@ -569,7 +584,7 @@ function render(query) {
   tbody.innerHTML = '';
 
   if (filtered.length === 0) {
-    tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Sin resultados para la búsqueda.</td></tr>';
+    tbody.innerHTML = '<tr class="empty-row"><td colspan="8">Sin resultados para la búsqueda.</td></tr>';
   } else {
     filtered.forEach((r, vi) => {
       const tr = document.createElement('tr');
@@ -599,6 +614,7 @@ function render(query) {
             <button class="copy-btn" title="Copiar clave AFIP" data-copy="clave_afip" data-id="${r.id}">⎘</button>
           </div>
         </td>
+        <td class="carga-cell">${botonCarga(r)}</td>
         <td class="actions-cell">
           <button class="icon-btn pill padron" title="Ver Padrón" onclick="abrirPadron('${r.id}')">📋 Padrón</button>
           <button class="icon-btn pill factura ${facturaFaltante(r)?'incompleto':''}" title="${facturaFaltante(r) ? 'Falta: ' + facturaFaltante(r) : 'Descargar la última factura de ARCA y enviarla por mail'}" onclick="enviarUltimaFactura('${r.id}')">🧾 Factura</button>
@@ -608,7 +624,7 @@ function render(query) {
     });
   }
 
-  renderChips(); actualizarBulk();
+  renderChips(); actualizarBulk(); pintarResumenCarga();
   document.getElementById('totalCount').textContent = data.length;
   document.getElementById('statusLeft').textContent =
     q ? `${filtered.length} de ${data.length} registros · buscando "${q}"` : `${data.length} registros`;
@@ -784,6 +800,7 @@ const FILTROS = {
   sincuit:    { label: 'Sin CUIT',                  fn: r => !cuitDe(r) },
   incompleto: { label: 'Datos incompletos',         fn: r => !!facturaFaltante(r) },
   sinfactura: { label: 'Sin factura este mes',      fn: r => { if (!r.factura_enviada_at) return true; const d = new Date(r.factura_enviada_at), h = new Date(); return d.getMonth() !== h.getMonth() || d.getFullYear() !== h.getFullYear(); } },
+  sincargar:  { label: 'Sin cargar en Efectores',   fn: r => !!cargas && !cargas[String(r.id)] },
   padronviejo:{ label: 'Padrón sin actualizar este mes', fn: r => !esteMes((padronPorMedico[String(r.id)] || {}).updated_at) },
   padronsinenviar:{ label: 'Padrón sin enviar este mes', fn: r => !esteMes(mailEnviadoAt(r)) },
 };
@@ -792,6 +809,61 @@ function setFiltro(k) { filtroActivo = k; render(); }
 function renderChips() {
   document.getElementById('chips').innerHTML = Object.entries(FILTROS).map(([k, f]) =>
     `<button class="chip ${k===filtroActivo?'active':''}" onclick="setFiltro('${k}')">${f.label}<span class="n">${data.filter(f.fn).length}</span></button>`).join('');
+}
+
+// ─── FACTURACIÓN CARGADA EN EFECTORES (marca manual) ──────────────────────
+// La pone y la saca el usuario, por médico y por período. No consulta ni modifica nada en Efectores.
+let cargas = null;            // medico_id → fecha de la marca, del período elegido; null = sin leer
+let cargasError = '';
+let cargasTurno = 0;          // cambia al leer, guardar o cambiar de período: descarta respuestas viejas
+const cargasGuardando = new Set();
+const errorCargas = (e) => /cargas_efectores|relation|schema cache/i.test(e.message) ? 'Falta ejecutar facturas-api/setup_cargas.sql en Supabase.' : e.message;
+
+async function leerCargas() {
+  const turno = ++cargasTurno;
+  const { data: c, error } = await db.from('cargas_efectores').select('medico_id,marcada').eq('periodo', document.getElementById('cargaPeriodo').value);
+  if (turno !== cargasTurno) return;
+  cargasError = error ? errorCargas(error) : '';
+  if (!error) cargas = Object.fromEntries((c || []).map(x => [x.medico_id, x.marcada]));
+}
+async function cambiarPeriodoCarga() {
+  cargas = null; cargasError = ''; render();
+  await leerCargas();
+  render();
+}
+function botonCarga(r) {
+  const id = String(r.id);
+  if (!cargas) return '<span class="fac-estado">—</span>';
+  const m = cargas[id], espera = cargasGuardando.has(id) ? 'disabled' : '';
+  return m ? `<button class="icon-btn pill carga si" aria-pressed="true" ${espera} title="Tocar para sacar la marca" onclick="marcarCarga('${id}')">✔ Cargada ${fechaCorta(m)}</button>`
+           : `<button class="icon-btn pill carga" aria-pressed="false" ${espera} title="Marcar que la facturación ya está cargada en Efectores" onclick="marcarCarga('${id}')">☐ Marcar cargada</button>`;
+}
+function pintarResumenCarga() {
+  const el = document.getElementById('cargaResumen');
+  el.style.color = cargasError ? 'var(--danger)' : '';
+  if (cargasError) el.textContent = 'No se pudieron leer las marcas: ' + cargasError;
+  else el.innerHTML = cargas ? `<b>${data.filter(r => cargas[String(r.id)]).length}</b> de ${data.length} médicos` : 'Leyendo…';
+}
+async function marcarCarga(id) {
+  if (!cargas || cargasGuardando.has(id)) return;
+  const periodo = document.getElementById('cargaPeriodo').value, poner = !cargas[id];
+  const nombre = ((data.find(x => String(x.id) === id) || {}).nombre || '').trim();
+  cargasGuardando.add(id); render();
+  const t = db.from('cargas_efectores');
+  const { error } = poner ? await t.upsert({ medico_id: id, periodo }, { onConflict: 'medico_id,periodo', ignoreDuplicates: true })
+                          : await t.delete().eq('medico_id', id).eq('periodo', periodo);
+  cargasGuardando.delete(id);
+  if (error) showToast('err', '❌', 'No se pudo guardar la marca: ' + errorCargas(error));
+  else {
+    if (periodo === document.getElementById('cargaPeriodo').value) {
+      // una lectura empezada antes de guardar traería la marca vieja: se descarta
+      if (!cargas) await leerCargas();
+      else { cargasTurno++; if (poner) cargas[id] = new Date().toISOString(); else delete cargas[id]; }
+    }
+    showToast(poner ? 'ok' : 'warn', poner ? '✔' : '↩', `${nombre}: ${poner ? 'cargada' : 'sin cargar'} en ${nombrePeriodo(periodo)}`);
+    setLastSaved();
+  }
+  render();
 }
 
 // ─── SELECCIÓN MÚLTIPLE + ENVÍO MASIVO ────────────────────────────────────

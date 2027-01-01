@@ -73,6 +73,10 @@
   #mainTable .td-mono { grid-column: 2; margin-top: 2px; }
   #mainTable .td-mono .copy-btn { font-size: 15px; padding: 5px 10px; }
   #mainTable .fac-estado { font-size: 12px; overflow-wrap: anywhere; }
+  .carga-barra { padding: 12px 16px 0; gap: 6px 10px; }
+  .carga-barra select { min-height: 44px; }
+  #mainTable .carga-cell { grid-column: 1 / -1; padding: 10px 0 0 12px; }
+  #mainTable .carga-cell .icon-btn { width: 100%; font-size: 14px; }
   #mainTable .actions-cell { grid-column: 1 / -1; width: auto; display: flex; gap: 8px; padding: 10px 0 0 12px; }
   #mainTable .icon-btn { min-height: 44px; justify-content: center; border-color: var(--border); border-radius: 10px; }
   #mainTable .icon-btn.pill { flex: 1; font-size: 14px; }
