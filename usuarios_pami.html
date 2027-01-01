@@ -169,6 +169,7 @@
   .bulk-item .st.ok { color: var(--green); } .bulk-item .st.err { color: var(--danger); }
   .importe-monto { font-family: var(--mono); font-size: 30px; font-weight: 600; color: var(--green); text-align: center; padding: 10px 0 22px; }
   .importe-periodo { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 11px 13px; font-size: 16px; font-family: var(--sans); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
   /* facturas de ARCA a Efectores */
   .arca-medico { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 13px; display: grid; gap: 8px; }
   .arca-medico .st { font-size: 12px; color: var(--text-muted); } .arca-medico .st.ok { color: var(--green); } .arca-medico .st.err { color: var(--danger); } .arca-medico .st.warn { color: var(--warn); }
@@ -1092,6 +1093,8 @@ let timerArca = null;
 const TIPOS_ARCA = { 1: 'Factura A', 4: 'Recibo A', 6: 'Factura B', 9: 'Recibo B', 11: 'Factura C', 15: 'Recibo C', 51: 'Factura M' };
 const nroArca = (f) => `${String(f.punto_venta).padStart(5, '0')}-${String(f.numero).padStart(8, '0')}`;
 
+const nombreArca = (f) => `${medicoDe(f) ? cuitDe(medicoDe(f)) : ''}_${String(f.tipo).padStart(3, '0')}_${nroArca(f).replace('-', '_')}.pdf`;
+
 function cerrarArca() { arcaTurno++; clearTimeout(timerArca); closeModal('arcaModal'); }
 function abrirArca(id) {
   arcaSel = data.filter(r => id ? String(r.id) === String(id) : seleccion.has(String(r.id)))
@@ -1145,6 +1148,7 @@ const sePuedeTraer = (r) => !faltaParaArca(r) && !enCurso(arcaTraer[String(r.id)
 const medicoDe = (f) => arcaSel.find(r => String(r.id) === f.medico_id);
 const sePuedeCargar = (f) => f.efectores_estado !== 'cargada' && !enCurso(arcaCargar[f.id]) && !!medicoDe(f) && !faltaParaActualizar(medicoDe(f));
 
+const falloCarga = (f) => { const c = arcaCargar[f.id]; return !!c && c.estado === 'error' && sePuedeCargar(f); };
 const sePuedeConfirmar = (f) => !!f.preparada_at && sePuedeCargar(f);
 
 function estadoTraer(r) {
@@ -1179,15 +1183,16 @@ function pintarArca() {
         ${facturasDe(r).map(f => `<div class="arca-fac">
           <input type="checkbox" class="chk" aria-label="Elegir factura ${nroArca(f)}" ${arcaTildadas.has(f.id) ? 'checked' : ''} ${sePuedeCargar(f) ? '' : 'disabled'} onchange="tildarArca('${f.id}', this.checked)">
           <span>${TIPOS_ARCA[f.tipo] || 'Comprobante ' + f.tipo} ${nroArca(f)} · ${f.fecha.split('-').reverse().join('/')} · <b>${pesos(f.importe)}</b></span>
-          <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px" onclick="pdfArca('${f.id}')">📄 PDF</button>
+          <button class="btn btn-ghost" style="padding:5px 10px;font-size:12px" title="Descargar el PDF, Cabecera, Detalle y Ventas con su nombre original" onclick="descargarArca('${f.id}', this)">⬇ Archivos</button>
           ${aviso(estadoCarga(f))}
-          ${sePuedeConfirmar(f) ? `<button class="btn btn-success" style="grid-column:2/-1;justify-self:start;padding:7px 14px;font-size:13px" onclick="verCargaArca('${f.id}')">👁 Ver y confirmar</button>` : ''}</div>`).join('')}</div>`).join('')}
+          ${sePuedeConfirmar(f) ? `<button class="btn btn-success" style="grid-column:2/-1;justify-self:start;padding:7px 14px;font-size:13px" onclick="verCargaArca('${f.id}')">👁 Ver y confirmar</button>`
+            : falloCarga(f) ? `<button class="btn btn-ghost" style="grid-column:2/-1;justify-self:start;padding:5px 10px;font-size:12px" onclick="verCargaArca('${f.id}')">🖼 Ver la pantalla de Efectores</button>` : ''}</div>`).join('')}</div>`).join('')}
     </div>
     ${espera ? `<div class="confirm-text" style="margin-bottom:16px">Hay ${espera} en curso. Se hacen de a uno, 1 a 2 minutos cada uno. Podés cerrar este recuadro y volver más tarde.</div>` : ''}
     <div class="modal-footer" style="margin-top:0;flex-wrap:wrap">
       ${nuevas.length ? `<button class="btn btn-primary" onclick="traerArca(false)">⬇ Traer de ARCA${arcaSel.length > 1 ? ` (${nuevas.length})` : ''}</button>`
                       : traer.length ? '<button class="btn btn-ghost" onclick="traerArca(true)">🔄 Volver a buscar en ARCA</button>' : ''}
-      <button class="btn btn-success" ${n ? '' : 'disabled'} onclick="confirmarCargaArca()">⬆ Cargar en Efectores${n ? ` (${n})` : ''}</button>
+      <button class="btn btn-success" onclick="confirmarCargaArca()">⬆ Cargar en Efectores${n ? ` (${n})` : ''}</button>
     </div>`;
   document.querySelector('#arcaBody .bulk-list').scrollTop = scroll;
 }
@@ -1209,7 +1214,17 @@ function traerArca(todos) {
     .map(r => ({ medico_id: String(r.id), periodo, accion: 'traer', factura_id: null, estado: 'pendiente' }));
   return filas.length ? encolarArca(filas) : undefined;
 }
+// Sin ninguna tildada: si hay una sola para cargar se toma esa; si no, se dice qué falta (el botón nunca queda mudo)
+function faltaParaCargarArca() {
+  const libres = arcaFacturas.filter(sePuedeCargar);
+  if (libres.length === 1) { arcaTildadas.add(libres[0].id); return ''; }
+  if (libres.length) return 'Tildá las facturas que querés cargar';
+  if (!arcaFacturas.length) return 'Todavía no hay facturas de este período. Primero tocá "Traer de ARCA".';
+  return arcaFacturas.length === 1 ? estadoCarga(arcaFacturas[0])[1] || 'Esta factura no se puede cargar' : 'Ninguna de estas facturas se puede cargar: mirá el motivo debajo de cada una';
+}
 function confirmarCargaArca() {
+  const falta = arcaTildadas.size ? '' : faltaParaCargarArca();
+  if (falta) { showToast('warn', '⚠️', falta); return; }
   const fs = arcaFacturas.filter(f => arcaTildadas.has(f.id));
   if (!fs.length) return;
   arcaConfirmando = true;
@@ -1235,33 +1250,47 @@ async function verCargaArca(id) {
   body.innerHTML = '<div class="fac-progreso"><div class="spinner"></div><div>Abriendo la imagen…</div></div>';
   const { data: d, error } = await db.from('facturas_arca').select('captura,pdf,pdf_nombre,txt').eq('id', id).single();
   if (turno !== arcaTurno) return;
-  if (error || !d.captura) { arcaConfirmando = false; pintarArca(); showToast('err', '❌', 'No se pudo abrir la imagen' + (error ? ': ' + error.message : '')); return; }
+  if (error || !d.captura) { arcaConfirmando = false; pintarArca(); showToast('err', '❌', error ? 'No se pudo abrir la imagen: ' + error.message : 'No quedó guardada la imagen de este intento'); return; }
   const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(d.captura), c => c.charCodeAt(0))], { type: 'image/jpeg' }));
-  const archivos = [[d.pdf_nombre || `${TIPOS_ARCA[f.tipo] || 'Factura'} ${nroArca(f)}.pdf`, d.pdf, 'application/pdf'],
-    ...['Cabecera', 'Detalle', 'Ventas'].filter(k => (d.txt || {})[k]).map(k => [d.txt[k].nombre, d.txt[k].b64, 'text/plain'])];
-  const enlace = ([nombre, b64, type]) => `<a style="color:var(--accent2);overflow-wrap:anywhere" download="${escHtml(nombre)}" href="${URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type }))}">${escHtml(nombre)}</a>`;
+  const listo = sePuedeConfirmar(f);
+  const archivos = archivosArca(f, d);
+  const enlace = (a) => `<a style="color:var(--accent2);overflow-wrap:anywhere" download="${escHtml(a[0])}" href="${urlArchivo(a)}">${escHtml(a[0])}</a>`;
   body.innerHTML = `
-    <div class="confirm-text" style="margin-bottom:12px"><b>${escHtml((medicoDe(f).nombre||'').trim())}</b> · ${TIPOS_ARCA[f.tipo] || ''} ${nroArca(f)} · ${pesos(f.importe)}<br>Así quedó completada en Efectores el ${new Date(f.preparada_at).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}. Tocá la imagen para agrandarla.</div>
+    <div class="confirm-text" style="margin-bottom:12px"><b>${escHtml((medicoDe(f).nombre||'').trim())}</b> · ${TIPOS_ARCA[f.tipo] || ''} ${nroArca(f)} · ${pesos(f.importe)}<br>${listo ? `Así quedó completada en Efectores el ${new Date(f.preparada_at).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.` : `<span style="color:var(--danger)">${escHtml(arcaCargar[f.id].detalle || '')}</span><br>No se presentó nada. Esta es la pantalla donde se detuvo.`} Tocá la imagen para agrandarla.</div>
     <a href="${url}" target="_blank" rel="noopener" style="display:block;max-height:34vh;overflow:auto;border:1px solid var(--border);border-radius:8px;margin-bottom:14px"><img src="${url}" alt="Pantalla de Efectores con la factura completada" style="width:100%;display:block"></a>
     <div class="confirm-text" style="margin-bottom:12px;font-size:13px"><b>Archivos adjuntos</b> (tocá para abrirlos)<br>${archivos.map(enlace).join('<br>')}</div>
-    <div class="confirm-text" style="margin-bottom:14px">Al confirmar, el sistema vuelve a entrar, completa lo mismo y presenta la factura. Después no se puede borrar desde acá.</div>
+    ${listo ? '<div class="confirm-text" style="margin-bottom:14px">Al confirmar, el sistema vuelve a entrar, completa lo mismo y presenta la factura. Después no se puede borrar desde acá.</div>' : ''}
     <div class="modal-footer" style="margin-top:0;flex-wrap:wrap">
       <button class="btn btn-ghost" onclick="arcaConfirmando=false;pintarArca()">Volver</button>
-      <button class="btn btn-success" onclick="presentarArca('${f.id}')">✔ Confirmar y presentar</button>
+      ${listo ? `<button class="btn btn-success" onclick="presentarArca('${f.id}')">✔ Confirmar y presentar</button>` : ''}
     </div>`;
 }
 function presentarArca(id) {
   const f = arcaFacturas.find(x => x.id === id);
   if (f && sePuedeConfirmar(f)) return encolarArca([{ medico_id: f.medico_id, periodo: document.getElementById('arcaPeriodo').value, accion: 'confirmar', factura_id: f.id, estado: 'pendiente' }]);
 }
-async function pdfArca(id) {
+// Los archivos de la factura, sueltos y con el nombre que les puso ARCA (Efectores rechaza los renombrados): [nombre, base64, tipo]
+const archivosArca = (f, d) => [[d.pdf_nombre || nombreArca(f), d.pdf, 'application/pdf'],
+  ...['Cabecera', 'Detalle', 'Ventas'].filter(k => (d.txt || {})[k]).map(k => [d.txt[k].nombre, d.txt[k].b64, 'text/plain'])];
+const urlArchivo = ([, b64, type]) => URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type }));
+
+async function descargarArca(id, boton) {
   const f = arcaFacturas.find(x => x.id === id);
-  const { data: d, error } = await db.from('facturas_arca').select('pdf').eq('id', id).single();
-  if (error) { showToast('err', '❌', 'No se pudo bajar el PDF: ' + error.message); return; }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(d.pdf), c => c.charCodeAt(0))], { type: 'application/pdf' }));
-  a.download = `${(medicoDe(f) ? medicoDe(f).nombre : '').trim()} ${TIPOS_ARCA[f.tipo] || ''} ${nroArca(f)}.pdf`;
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  boton.disabled = true;       // un segundo toque los bajaría repetidos, con "(1)" en el nombre
+  try {
+    const { data: d, error } = await db.from('facturas_arca').select('pdf,pdf_nombre,txt').eq('id', id).single();
+    if (error) { showToast('err', '❌', 'No se pudieron bajar los archivos: ' + error.message); return; }
+    const archivos = archivosArca(f, d);
+    for (const a of archivos) {
+      const el = document.createElement('a');
+      el.href = urlArchivo(a); el.download = a[0]; el.click();
+      setTimeout(() => URL.revokeObjectURL(el.href), 60000);
+      await new Promise(ok => setTimeout(ok, 700));      // de a uno: el navegador descarta descargas simultáneas
+    }
+    const faltan = ['Cabecera', 'Detalle', 'Ventas'].filter(k => !(d.txt || {})[k]);
+    if (faltan.length) showToast('warn', '⚠️', `Se bajó el PDF, pero falta: ${faltan.join(', ')}. Tocá "Volver a buscar en ARCA".`);
+    else showToast('ok', '⬇', 'Se bajaron los 4 archivos. Si el navegador pregunta, permití varias descargas.');
+  } finally { boton.disabled = false; }
 }
 
 // ─── PADRONES EN LOTE ─────────────────────────────────────────────────────

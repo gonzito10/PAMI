@@ -196,8 +196,12 @@ def cargar_en_efectores(p, m, cerrar):
         marcar("cargada"); cerrar("ok", str(e)); return
     except efectores_core.FacturaNoAceptada:
         marcar(None); raise
-    except Exception:
-        if not confirmo[0]: raise
+    except Exception as e:
+        if not confirmo[0]:
+            # la pantalla donde se trabó queda a la vista en la app, sin habilitar la confirmación
+            if getattr(e, "imagen", None):
+                patch("facturas_arca", {"id": "eq." + f["id"]}, {"captura": base64.b64encode(e.imagen).decode(), "preparada_at": None})
+            raise
         cerrar("error", "Se tocó Confirmar pero no se pudo comprobar el resultado. Miralo en Efectores."); return
     if confirmar:
         marcar("cargada", cargada_at=iso(ahora())); cerrar("ok", "Factura presentada en Efectores.")

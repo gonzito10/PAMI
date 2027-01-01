@@ -349,10 +349,16 @@ class FacturaNoAceptada(ValueError):
 _PENDIENTE = re.compile(r"pendiente\s+de\s+carga|refacturar", re.I)
 _PRESENTADA = re.compile(r"\bpendiente\b(?!\s+de\s+carga)|\brecibid[oa]\b|\bcontabilizad[oa]\b|\bpagad[oa]\b", re.I)
 
-# Filas visibles con algún importe
+# Filas visibles de la tabla de comprobantes (las del filtro de arriba tienen listas desplegables: no cuentan)
 _JS_COMPROBANTES = r"""() => [...document.querySelectorAll('tr')].map((tr, i) => ({tr, i}))
-  .filter(x => !x.tr.querySelector('table') && x.tr.offsetParent !== null && /\d[.,]\d{2}\b/.test(x.tr.innerText))
-  .map(x => ({i: x.i, texto: x.tr.innerText.replace(/\s+/g, ' ').trim()}))"""
+  .filter(({tr}) => tr.cells.length >= 4 && tr.getClientRects().length && !tr.querySelector('table, select, th'))
+  .map(({tr, i}) => { const celdas = [...tr.cells].map(c => c.innerText.replace(/\s+/g, ' ').trim()); return {i, celdas, texto: celdas.join(' | ')}; })"""
+
+# Para el log (público): forma de las tablas, con todas las letras y números de los datos tapados. Solo se leen los encabezados.
+_JS_FORMA_TABLAS = r"""() => [...document.querySelectorAll('table')].filter(t => t.getClientRects().length && !t.querySelector('table')).slice(0, 8).map(t =>
+  [...t.rows].slice(0, 4).map(r => [...r.cells].slice(0, 12).map(c => c.tagName === 'TH' ? c.innerText.trim().slice(0, 30)
+    : c.innerText.replace(/\s+/g, ' ').trim().slice(0, 30).replace(/\d/g, '9').replace(/\p{L}/gu, 'a') + (c.querySelector('a, img, i, svg, button') ? ' [control]' : ''))))"""
+
 
 # Campos del recuadro "Cargar factura" (el que tiene el CAE y los archivos; el filtro de atrás tiene campos con los mismos nombres).
 # Cada uno con el texto que lo identifica: su etiqueta o el primer texto que tiene antes, id y name. Nunca devuelve valores.
@@ -387,18 +393,18 @@ _JS_MARCAR_SUBIR = """tr => {
 }"""
 
 
-def _importes(texto):
-    """Importes de un texto. Esta pantalla los muestra con punto decimal ('$ 277863.85'); se acepta también '277.863,85'."""
-    r = set()
-    for m in re.findall(r"(?<![\d.,])\d[\d.,]*[.,]\d{2}(?![\d.,])", texto):
-        if re.fullmatch(r"\d+\.\d{2}|\d{1,3}(,\d{3})+\.\d{2}", m): r.add(Decimal(m.replace(",", "")))
-        elif _monto(m) is not None: r.add(_monto(m))
-    return r
+def _numero(celda):
+    """Importe de una celda: '$ 277863.85', '$ 3870000', '3.870.000,00' o '3,870,000.00'. None si no es un número."""
+    t = re.sub(r"[\s$]", "", celda or "")
+    if re.fullmatch(r"\d+(\.\d{1,2})?", t): return Decimal(t)
+    if re.fullmatch(r"(\d{1,3}(\.\d{3})+|\d+),\d{1,2}|\d{1,3}(\.\d{3})+", t): return Decimal(t.replace(".", "").replace(",", "."))
+    if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d{1,2})?", t): return Decimal(t.replace(",", ""))
+    return None
 
 
 def elegir_comprobante(filas, importe):
     """De las filas de "Detalle de facturación", el índice de la única pendiente de carga por ese importe exacto."""
-    mismas = [f for f in filas if importe in _importes(f["texto"])]
+    mismas = [f for f in filas if importe in [_numero(c) for c in f["celdas"]]]
     libres = [f for f in mismas if _PENDIENTE.search(f["texto"])]
     if len(libres) == 1:
         return libres[0]["i"]
@@ -488,9 +494,18 @@ def _abrir_comprobantes(page, url, periodo, importe):
         raise ValueError("Efectores no muestra el botón Presentar Factura para ese período.")
     page.wait_for_timeout(3000)
     con_estado = lambda f: [x for x in f.evaluate(_JS_COMPROBANTES) if _PENDIENTE.search(x["texto"]) or _PRESENTADA.search(x["texto"])]
-    marco, filas = _esperar_en_marcos(page, con_estado)
+    marco, filas = _esperar_en_marcos(page, con_estado, 10)
+    if not marco:            # la lista puede aparecer recién al tocar "Buscar" del propio detalle
+        detalle = next((f for f in _marcos(page) if "detalle_facturacion" in f.url), None)
+        if detalle and _click_visible(detalle, r"^\s*buscar\s*$"):
+            print("  detalle: se toca Buscar")
+            page.wait_for_timeout(2000)
+            marco, filas = _esperar_en_marcos(page, con_estado, 20)
     if not marco:
         _describir(page)
+        for f in _marcos(page):
+            try: print("  diag tablas:", f.evaluate(_JS_FORMA_TABLAS))
+            except Exception: pass
         raise ValueError("No se pudo leer el Detalle de facturación de Efectores.")
     print("  comprobantes en el detalle:", len(filas))
     return marco, elegir_comprobante(filas, importe)
@@ -575,7 +590,18 @@ def cargar_factura(usuario, contrasena, factura, pdf, txt=None, confirmar=False,
         except YaPresentada:
             return [], imagen
         raise FacturaNoAceptada("Efectores no aceptó la factura: sigue pendiente de carga." + (" Avisó: " + avisos[0] if avisos else ""))
-    return _con_sesion(usuario, contrasena, accion)
+
+    def con_imagen(page):
+        """Si algo falla, la excepción lleva la imagen de la pantalla (e.imagen) para que el usuario vea dónde quedó."""
+        from playwright.sync_api import TimeoutError as PWTimeout
+        try:
+            return accion(page)
+        except Exception as e:
+            error = ValueError("Efectores no respondió a tiempo. Reintentá más tarde.") if isinstance(e, PWTimeout) else e
+            try: error.imagen = page.context.pages[-1].screenshot(type="jpeg", quality=75, full_page=True)
+            except Exception: pass
+            raise error
+    return _con_sesion(usuario, contrasena, con_imagen)
 
 
 # ── Lectura del Excel (mismo criterio que padron_pami.html: sin encabezado, sin filas vacías) ──
