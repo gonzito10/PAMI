@@ -239,6 +239,17 @@ def _bajar_txt(page, fila, outdir: Path):
     return r
 
 
+def _nombre_original(descargado, f, txt):
+    """Efectores solo acepta los archivos con el nombre que les pone ARCA. Si el PDF no vino como descarga (sin nombre),
+    se toma el de los .txt (CUIT_tipo_punto_número_CABECERA.txt) o se arma con esa misma regla."""
+    if descargado != "factura.pdf":
+        return descargado
+    for nombre, _ in txt.values():
+        m = re.fullmatch(r"(\d{11}_\d{2,3}_\d{4,5}_\d{8})_\w+\.txt", nombre, re.I)
+        if m: return m[1] + ".pdf"
+    return "%s_%03d_%05d_%08d.pdf" % (f["emisor"], f["tipo"], f["punto_venta"], f["numero"])
+
+
 MAX_FACTURAS = 25     # facturas que se abren por médico y período
 
 
@@ -285,7 +296,11 @@ def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
             if not filas.nth(i).is_visible():
                 rcel.goto(menu); _esperar(rcel)
                 filas, _ = _buscar(rcel, desde, hasta, paso)
-            del_periodo.append({**f, "txt": _bajar_txt(rcel, filas.nth(i), carpeta), "pdf": datos, "pdf_nombre": archivo.name if archivo.name != "factura.pdf" else None})
+            txt = _bajar_txt(rcel, filas.nth(i), carpeta)
+            nombre = _nombre_original(archivo.name, f, txt)
+            print("  nombres (números tapados):", [re.sub(r"\d", "9", x) for x in [nombre, *(n for n, _ in txt.values())]],
+                  "" if nombre == archivo.name else "| el PDF vino sin nombre")
+            del_periodo.append({**f, "txt": txt, "pdf": datos, "pdf_nombre": nombre})
     return del_periodo, sorted(otros), nota_credito
 
 

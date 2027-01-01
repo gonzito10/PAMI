@@ -1093,6 +1093,8 @@ let timerArca = null;
 const TIPOS_ARCA = { 1: 'Factura A', 4: 'Recibo A', 6: 'Factura B', 9: 'Recibo B', 11: 'Factura C', 15: 'Recibo C', 51: 'Factura M' };
 const nroArca = (f) => `${String(f.punto_venta).padStart(5, '0')}-${String(f.numero).padStart(8, '0')}`;
 
+const nombreArca = (f) => `${medicoDe(f) ? cuitDe(medicoDe(f)) : ''}_${String(f.tipo).padStart(3, '0')}_${nroArca(f).replace('-', '_')}.pdf`;
+
 function cerrarArca() { arcaTurno++; clearTimeout(timerArca); closeModal('arcaModal'); }
 function abrirArca(id) {
   arcaSel = data.filter(r => id ? String(r.id) === String(id) : seleccion.has(String(r.id)))
@@ -1248,7 +1250,7 @@ async function verCargaArca(id) {
   if (turno !== arcaTurno) return;
   if (error || !d.captura) { arcaConfirmando = false; pintarArca(); showToast('err', '❌', 'No se pudo abrir la imagen' + (error ? ': ' + error.message : '')); return; }
   const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(d.captura), c => c.charCodeAt(0))], { type: 'image/jpeg' }));
-  const archivos = [[d.pdf_nombre || `${TIPOS_ARCA[f.tipo] || 'Factura'} ${nroArca(f)}.pdf`, d.pdf, 'application/pdf'],
+  const archivos = [[d.pdf_nombre || nombreArca(f), d.pdf, 'application/pdf'],
     ...['Cabecera', 'Detalle', 'Ventas'].filter(k => (d.txt || {})[k]).map(k => [d.txt[k].nombre, d.txt[k].b64, 'text/plain'])];
   const enlace = ([nombre, b64, type]) => `<a style="color:var(--accent2);overflow-wrap:anywhere" download="${escHtml(nombre)}" href="${URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type }))}">${escHtml(nombre)}</a>`;
   body.innerHTML = `
@@ -1267,11 +1269,11 @@ function presentarArca(id) {
 }
 async function pdfArca(id) {
   const f = arcaFacturas.find(x => x.id === id);
-  const { data: d, error } = await db.from('facturas_arca').select('pdf').eq('id', id).single();
+  const { data: d, error } = await db.from('facturas_arca').select('pdf,pdf_nombre').eq('id', id).single();
   if (error) { showToast('err', '❌', 'No se pudo bajar el PDF: ' + error.message); return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(d.pdf), c => c.charCodeAt(0))], { type: 'application/pdf' }));
-  a.download = `${(medicoDe(f) ? medicoDe(f).nombre : '').trim()} ${TIPOS_ARCA[f.tipo] || ''} ${nroArca(f)}.pdf`;
+  a.download = d.pdf_nombre || nombreArca(f);      // el nombre original: Efectores rechaza los archivos renombrados
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
