@@ -575,7 +575,17 @@ def _adjuntar(marco, campo, archivo, avisos):
 
 def _completar(marco, factura, pdf, txt, avisos):
     from datetime import date
-    campos = marco.evaluate(_JS_CAMPOS)
+    # Efectores llena la lista de tipos un rato después de abrir el recuadro: se espera a que esté y deje de cambiar
+    try: marco.page.wait_for_load_state("networkidle", timeout=15_000)
+    except Exception: pass
+    campos, antes = marco.evaluate(_JS_CAMPOS), None
+    for _ in range(60):
+        listas = [c["opciones"] for c in campos if c["clase"] == "select"]
+        if listas and listas == antes and all(len([o for o in x if o]) > 1 for x in listas): break
+        marco.page.wait_for_timeout(500)
+        campos, antes = marco.evaluate(_JS_CAMPOS), listas
+    else:
+        raise ValueError("Efectores no terminó de mostrar la lista de tipos de comprobante. Probá de nuevo.")
     print("  diag campos:", [(c["clase"], c["max"], re.sub(r"\d{3,}", "#", c["texto"])) for c in campos][:40])
     print("  diag tipos:", [c["opciones"][:15] for c in campos if c["clase"] == "select"][:3])
     u = ubicar_campos(campos)
