@@ -35,6 +35,11 @@ Si el período todavía no está liquidado, lo avisa.
   *Descargar importes (PDF)* arma la lista de los médicos elegidos con el importe de cada uno. Los importes quedan guardados por período.
 - El importe queda en la tabla `importes_cola` y nunca se escribe en el log de GitHub (es público).
 
+## Marcar la facturación ya cargada en Efectores (columna Carga en Efectores)
+El usuario elige el período arriba de la lista y toca *Marcar cargada* en cada médico; otro toque saca la marca. Cada período tiene sus
+propias marcas y el filtro *Sin cargar en Efectores* muestra los que faltan. Es una marca manual: no consulta ni modifica nada en Efectores.
+- **Activación (una sola vez):** Supabase → SQL Editor → pegar y ejecutar `facturas-api/setup_cargas.sql`.
+
 ## Facturación: facturas de ARCA a Efectores (en el mismo recuadro 💲 Facturación)
 1. **Traer de ARCA:** el robot baja de Comprobantes en línea las facturas hechas a PAMI emitidas desde el último día
    del período hasta el 10 del mes siguiente (o hasta hoy). Si el *Período facturado* impreso es otro, las trae igual y lo avisa.
