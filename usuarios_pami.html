@@ -143,6 +143,8 @@
   .lote-opc label { display:flex; align-items:center; gap:7px; cursor:pointer; }
   .lote-opc .sub { display:flex; gap:14px; padding-left:22px; flex-basis:100%; }
   .lote-opc .sub.off { opacity:.4; pointer-events:none; }
+  .pdf-datos { display:grid; grid-template-columns:1fr 1fr; gap:4px 18px; }
+  .pdf-datos label { min-height:34px; }
   .lote-prog { font-size:13px; margin-right:auto; color: var(--text-dim); }
   /* tabla: encabezado fijo y detalle visual */
   tbody tr:hover td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
@@ -254,9 +256,9 @@
   <button class="btn btn-ghost" onclick="document.getElementById('csv-import-input').click()">⬆ Importar CSV</button>
   <input type="file" id="csv-import-input" accept=".csv" style="display:none" onchange="handleCsvImport(this.files[0]); this.value='';">
   <button class="btn btn-ghost" onclick="exportCSV()">⬇ Exportar CSV</button>
+  <button class="btn btn-ghost" onclick="abrirExportarPdf()">📄 Exportar PDF</button>
   <button class="btn btn-ghost" onclick="toggleAllPass()">👁 Ver/Ocultar claves</button>
   <button class="btn btn-ghost" id="btn-mail-config" onclick="openMailConfig()">✉ Configurar mail</button>
-  <button class="btn btn-ghost" onclick="completarCuits()" title="Completa el CUIT vacío con los 11 números del usuario UP">🆔 Completar CUIT</button>
   <button class="btn btn-ghost" id="btn-theme" onclick="toggleTheme()" title="Cambiar tema claro/oscuro">🌙</button>
 </div>
 <div class="chips" id="chips"></div>
@@ -329,6 +331,25 @@
     <button class="modal-close" onclick="closeModal('loteModal')">✕</button>
     <div class="modal-title" id="loteTitulo"></div>
     <div id="loteBody"></div>
+  </div>
+</div>
+
+<!-- EXPORTAR LISTADO DE MÉDICOS EN PDF -->
+<div class="modal-overlay" id="pdfModal">
+  <div class="modal" style="max-width:480px">
+    <button class="modal-close" onclick="closeModal('pdfModal')">✕</button>
+    <div class="modal-title"><span>📄</span> Exportar médicos en PDF</div>
+    <div class="form-group" style="margin-bottom:16px">
+      <label for="pdfCuales">Médicos</label>
+      <select id="pdfCuales" class="importe-periodo"></select>
+    </div>
+    <div class="form-group" style="margin-bottom:6px"><label>Datos a incluir</label></div>
+    <div class="lote-opc pdf-datos" id="pdfDatos" onchange="revisarExportarPdf()"></div>
+    <div class="modal-footer" style="margin-top:0">
+      <button class="btn btn-ghost" id="pdfTodos" style="margin-right:auto" onclick="tildarDatosPdf()"></button>
+      <button class="btn btn-ghost" onclick="closeModal('pdfModal')">Cancelar</button>
+      <button class="btn btn-success" id="pdfDescargar" onclick="exportarPdf()">📄 Descargar PDF</button>
+    </div>
   </div>
 </div>
 
@@ -848,19 +869,6 @@ function cuitDe(r) {
   const c = String(r.cuit||'').replace(/\D/g,'');
   return c.length === 11 ? c : cuitDeUsuario(r.usuario);
 }
-async function completarCuits() {
-  const falt = data.filter(r => String(r.cuit||'').replace(/\D/g,'').length !== 11 && cuitDeUsuario(r.usuario));
-  const sin  = data.filter(r => String(r.cuit||'').replace(/\D/g,'').length !== 11 && !cuitDeUsuario(r.usuario));
-  if (!falt.length) { showToast('warn','ℹ️', sin.length ? sin.length + ' médicos sin CUIT y sin usuario UP válido' : 'Todos los médicos ya tienen CUIT'); return; }
-  if (!confirm(`Completar el CUIT de ${falt.length} médicos con los 11 números de su usuario UP?`)) return;
-  let ok = 0, mal = 0;
-  for (const r of falt) {
-    const { error } = await db.from('medicos').update({ cuit: cuitDeUsuario(r.usuario) }).eq('id', r.id);
-    error ? mal++ : ok++;
-  }
-  await loadData();
-  showToast(mal ? 'err' : 'ok', mal ? '⚠️' : '✔', `CUIT completado en ${ok} médicos` + (mal ? ` (${mal} con error: ¿falta la columna cuit en Supabase?)` : '') + (sin.length ? ` · ${sin.length} sin usuario UP válido` : ''));
-}
 function facturaFaltante(r) {
   const f = [];
   if (!cuitDe(r)) f.push('CUIT');
@@ -1337,9 +1345,9 @@ function abrirMas(ev) {
     ${estaInstalada() ? '' : '<button onclick="cerrarMenu();instalarApp()">📲 Instalar en el celular</button>'}
     <button onclick="cerrarMenu();toggleTheme()">${claro ? '🌙 Tema oscuro' : '☀️ Tema claro'}</button>
     <button onclick="cerrarMenu();openMailConfig()">✉ Configurar mail</button>
-    <button onclick="cerrarMenu();completarCuits()">🆔 Completar CUIT</button>
     <button onclick="cerrarMenu();document.getElementById('csv-import-input').click()">⬆ Importar CSV</button>
     <button onclick="cerrarMenu();exportCSV()">⬇ Exportar CSV</button>
+    <button onclick="cerrarMenu();abrirExportarPdf()">📄 Exportar PDF</button>
     <hr>
     <button class="danger" onclick="cerrarMenu();document.getElementById('pami-logout')?.click()">⎋ Salir</button>`;
   m.classList.add('open');
@@ -1517,6 +1525,73 @@ function exportCSV() {
   a.download = `usuarios_pami_${new Date().toISOString().slice(0,10)}.csv`;
   a.click();
   showToast('ok','⬇','CSV exportado');
+}
+
+// ─── EXPORT PDF ──────────────────────────────────────────────────────────────
+// El usuario elige los datos. Las claves arrancan sin tildar: salen solo si se piden.
+const DATOS_PDF = [
+  { k: 'nombre',     label: 'Apellido y Nombre', si: true, valor: r => (r.nombre||'').trim() },
+  { k: 'usuario',    label: 'Usuario PAMI',      si: true, valor: r => (r.usuario||'').trim() },
+  { k: 'contrasena', label: 'Contraseña PAMI',   mono: true, valor: r => r.contrasena || '' },
+  { k: 'clave_afip', label: 'Clave AFIP',        mono: true, valor: r => r.clave_afip || '' },
+  { k: 'cuit',       label: 'CUIT',              si: true, valor: r => cuitDe(r) },
+  { k: 'comp',       label: 'Comp.',             valor: r => (r.comp||'').trim() },
+  { k: 'mail',       label: 'Mail',              si: true, valor: r => (r.mail||'').trim() },
+  { k: 'telefono',   label: 'Teléfono',          si: true, valor: r => String(r.telefono||'').trim() },
+];
+const tildesPdf = () => [...document.querySelectorAll('#pdfDatos input')];
+
+function abrirExportarPdf() {
+  if (!data.length) { showToast('warn', '⚠️', 'No hay médicos para exportar'); return; }
+  const op = [];
+  if (seleccion.size) op.push(['elegidos', 'Los elegidos', data.filter(r => seleccion.has(String(r.id))).length]);
+  if (filtered.length && filtered.length < data.length) op.push(['pantalla', 'Los que se ven en la lista', filtered.length]);
+  op.push(['todos', 'Todos', data.length]);
+  document.getElementById('pdfCuales').innerHTML = op.map(([v, t, n]) => `<option value="${v}">${t} (${n})</option>`).join('');
+  document.getElementById('pdfDatos').innerHTML = DATOS_PDF.map(d => `<label><input type="checkbox" class="chk" value="${d.k}" ${d.si ? 'checked' : ''}> ${d.label}</label>`).join('');
+  revisarExportarPdf();
+  openModal('pdfModal');
+}
+function revisarExportarPdf() {
+  const t = tildesPdf();
+  document.getElementById('pdfDescargar').disabled = !t.some(c => c.checked);
+  document.getElementById('pdfTodos').textContent = t.every(c => c.checked) ? 'Quitar todos' : 'Tildar todos';
+}
+function tildarDatosPdf() {
+  const t = tildesPdf(), on = !t.every(c => c.checked);
+  t.forEach(c => { c.checked = on; });
+  revisarExportarPdf();
+}
+
+function exportarPdf() {
+  if (!window.jspdf) { showToast('err', '❌', 'No se pudo cargar el generador de PDF. Revisá la conexión y recargá la página.'); return; }
+  const elegidos = new Set(tildesPdf().filter(c => c.checked).map(c => c.value));
+  const cols = DATOS_PDF.filter(d => elegidos.has(d.k));
+  if (!cols.length) return;
+  const cuales = document.getElementById('pdfCuales').value;
+  const medicos = cuales === 'elegidos' ? data.filter(r => seleccion.has(String(r.id))) : cuales === 'pantalla' ? filtered : data;
+  const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: cols.length > 4 ? 'landscape' : 'portrait' });
+  const ancho = doc.internal.pageSize.getWidth(), alto = doc.internal.pageSize.getHeight(), h = new Date();
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text('Listado de médicos', 14, 17);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  doc.text(`Médicos: ${medicos.length}   ·   Generado el ${h.toLocaleDateString('es-AR')}`, 14, 24);
+  doc.autoTable({
+    theme: 'plain',      // para imprimir, igual que el PDF de importes
+    startY: 30, margin: { left: 14, right: 14, bottom: 18 }, rowPageBreak: 'avoid',
+    head: [['N°', ...cols.map(c => c.label)]],
+    body: medicos.map((r, i) => [i + 1, ...cols.map(c => c.valor(r))]),
+    styles: { font: 'helvetica', fontSize: cols.length > 6 ? 8 : 9, cellPadding: 2, textColor: 0, lineColor: 170, lineWidth: { bottom: 0.1 } },
+    headStyles: { fontStyle: 'bold', lineColor: 0, lineWidth: { top: 0.3, bottom: 0.3 } },
+    columnStyles: { 0: { cellWidth: 11, halign: 'right' } },
+    // claves con letra de ancho fijo, para no confundir l, I y 1
+    didParseCell: (d) => { if (d.section === 'body' && d.column.index && cols[d.column.index - 1].mono) d.cell.styles.font = 'courier'; },
+  });
+  const n = doc.getNumberOfPages();
+  for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(0); doc.text(`Página ${i} de ${n}`, ancho - 14, alto - 7, { align: 'right' }); }
+  const fecha = `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, '0')}-${String(h.getDate()).padStart(2, '0')}`;
+  doc.save(`MEDICOS PAMI ${fecha}.pdf`);
+  closeModal('pdfModal');
+  showToast('ok', '📄', `PDF descargado con ${medicos.length} médico${medicos.length === 1 ? '' : 's'}`);
 }
 
 // ─── IMPORT CSV ──────────────────────────────────────────────────────────────

@@ -20,7 +20,7 @@ create policy "app encola" on facturas_cola for insert to anon with check (estad
 drop policy if exists "app lee estado" on facturas_cola;
 create policy "app lee estado" on facturas_cola for select to anon using (true);
 
--- (Opcional) Completar de una vez el CUIT vacío con los 11 números del usuario "UP..." (la app también tiene el botón 🆔 Completar CUIT)
+-- (Opcional) Completar de una vez el CUIT vacío con los 11 números del usuario "UP..."
 update medicos
    set cuit = substring(usuario from '^\s*[Uu][Pp]\D*(\d{11})')
  where coalesce(cuit,'') = '' and usuario ~* '^\s*up\D*\d{11}';
