@@ -11,6 +11,14 @@ LOGIN = BASE + "/pami_efectores/login.php"
 MOSTRAR_FILE = BASE + "/pami_nc/MovimientosAfiliados/mostrarFile.php"
 
 
+class Transitorio(ValueError):
+    """Falla del momento (Efectores lento o que no deja entrar): el pedido puede repetirse tal cual."""
+
+
+class AccesoDenegado(Transitorio):
+    """Efectores rechazó la conexión ("Solicitud denegada") antes de pedir usuario y contraseña."""
+
+
 class CredencialesInvalidas(ValueError):
     pass
 
@@ -49,10 +57,25 @@ def _click_exportacion(page):
     return page.url
 
 
+_denegado = False        # Efectores rechazó a esta máquina: el resto de la corrida no insiste
+
+
+def _revisar_acceso(page):
+    """Si la página es el rechazo del servidor de Efectores, lo dice como tal (no es la contraseña ni un problema del pedido)."""
+    global _denegado
+    try: _denegado = _denegado or bool(re.search(r"solicitud\s+denegada|request\s+rejected|access\s+denied", page.title(), re.I))
+    except Exception: pass
+    if _denegado:
+        print("  Efectores rechazó la conexión de este servidor")
+        raise AccesoDenegado("Efectores rechazó la conexión de nuestro servidor. No es la contraseña ni la factura. Probá de nuevo en unos minutos.")
+
+
 def _ingresar(page, usuario, contrasena):
     """Login en Efectores. Un solo intento: Efectores puede bloquear la cuenta."""
     from playwright.sync_api import TimeoutError as PWTimeout
+    _revisar_acceso(page)
     page.goto(LOGIN)
+    _revisar_acceso(page)
     page.fill("#c_usuario", usuario)
     page.fill("#password", contrasena)
     try:
@@ -61,6 +84,7 @@ def _ingresar(page, usuario, contrasena):
         page.wait_for_load_state("networkidle")
     except PWTimeout:
         pass
+    _revisar_acceso(page)
     if "login.php" in page.url:
         # no reintentar: Efectores puede bloquear la cuenta
         raise CredencialesInvalidas("Usuario o contraseña de Efectores incorrectos. Verificalos antes de reintentar.")
@@ -329,8 +353,8 @@ def _con_sesion(usuario, contrasena, accion):
             _ingresar(page, usuario, contrasena)
             return accion(page)
         except PWTimeout:
-            if page: _describir(page)
-            raise ValueError("Efectores no respondió a tiempo. Reintentá más tarde.")
+            if page: _revisar_acceso(page); _describir(page)
+            raise Transitorio("Efectores no respondió a tiempo. Reintentá más tarde.")
         finally:
             browser.close()
 
@@ -585,7 +609,7 @@ def _completar(marco, factura, pdf, txt, avisos):
         marco.page.wait_for_timeout(500)
         campos, antes = marco.evaluate(_JS_CAMPOS), listas
     else:
-        raise ValueError("Efectores no terminó de mostrar la lista de tipos de comprobante. Probá de nuevo.")
+        raise Transitorio("Efectores no terminó de mostrar la lista de tipos de comprobante. Probá de nuevo.")
     print("  diag campos:", [(c["clase"], c["max"], re.sub(r"\d{3,}", "#", c["texto"])) for c in campos][:40])
     print("  diag tipos:", [c["opciones"][:15] for c in campos if c["clase"] == "select"][:3])
     u = ubicar_campos(campos)
@@ -675,7 +699,10 @@ def cargar_factura(usuario, contrasena, factura, pdf, txt=None, confirmar=False,
         try:
             return accion(page)
         except Exception as e:
-            error = ValueError("Efectores no respondió a tiempo. Reintentá más tarde.") if isinstance(e, PWTimeout) else e
+            error = Transitorio("Efectores no respondió a tiempo. Reintentá más tarde.") if isinstance(e, PWTimeout) else e
+            try: _revisar_acceso(page.context.pages[-1])      # el rechazo también puede llegar con la sesión ya abierta
+            except AccesoDenegado as rechazo: error = rechazo
+            except Exception: pass
             try: error.imagen = page.context.pages[-1].screenshot(type="jpeg", quality=75, full_page=True)
             except Exception: pass
             raise error
