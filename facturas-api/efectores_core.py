@@ -361,6 +361,7 @@ _JS_FORMA_TABLAS = r"""() => [...document.querySelectorAll('table')].filter(t =>
 
 
 # Campos del recuadro "Cargar factura" (el que tiene el CAE y los archivos; el filtro de atrás tiene campos con los mismos nombres).
+# Los archivos pueden ser <input type=file> o, como en Efectores, un texto gris (archivo_pdf…) con su botón "Examinar": clase "archivo".
 # Cada uno con el texto que lo identifica: su etiqueta o el primer texto que tiene antes, id y name. Nunca devuelve valores.
 _JS_CAMPOS = r"""() => {
   const todos = [...document.querySelectorAll('input, select')], limpio = t => (t || '').replace(/\s+/g, ' ').trim();
@@ -374,14 +375,42 @@ _JS_CAMPOS = r"""() => {
   };
   const texto = e => limpio([rotulo(e), e.placeholder, e.title, e.id, e.name].filter(Boolean).join(' | ')).slice(0, 160);
   const visible = e => e.offsetParent !== null || e.getClientRects().length > 0;
+  const gris = e => e.tagName === 'INPUT' && e.type === 'text' && visible(e) && /archivo[_ ]?(pdf|cabecera|detalle|ventas)/i.test(texto(e));
+  todos.forEach(e => e.removeAttribute('data-campo'));
   const cae = todos.find(e => e.tagName === 'INPUT' && visible(e) && /\bcae\b|_cae\b|\bcae_/i.test(texto(e)));
   if (!cae) return [];
   let caja = cae.parentElement;
-  while (caja !== document.body && !caja.querySelector('input[type=file]')) caja = caja.parentElement;
+  const completa = c => c.querySelector('select') && [...c.querySelectorAll('input')].some(e => e.type === 'file' || gris(e));
+  while (caja !== document.body && !completa(caja)) caja = caja.parentElement;
   return todos.map((e, i) => ({e, i})).filter(({e}) => caja.contains(e) && (e.type === 'file' ||
       (visible(e) && !['hidden', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio'].includes(e.type))))
-    .map(({e, i}) => ({i, clase: e.tagName === 'SELECT' ? 'select' : e.type, max: e.maxLength > 0 ? e.maxLength : 0, texto: texto(e),
+    .map(({e, i}) => (e.setAttribute('data-campo', i), {i, clase: e.tagName === 'SELECT' ? 'select' : gris(e) ? 'archivo' : e.type, max: e.maxLength > 0 ? e.maxLength : 0, texto: texto(e),
       opciones: e.tagName === 'SELECT' ? [...e.options].map(o => limpio(o.textContent)) : []}));
+}"""
+
+# Marca el botón "Examinar" que acompaña a un archivo: el único que hay en el contenedor más chico que tiene a los dos.
+_JS_MARCAR_EXAMINAR = r"""e => {
+  document.querySelectorAll('[data-examinar]').forEach(b => b.removeAttribute('data-examinar'));
+  const dice = b => /^\s*(examinar|seleccionar|adjuntar)\b/i.test(b.value || b.innerText || '') && b.getClientRects().length;
+  for (let c = e.parentElement; c && c !== document.body; c = c.parentElement) {
+    const hay = [...c.querySelectorAll('button, a, label, span, div, input')].filter(dice).filter((b, _, t) => !t.some(x => x !== b && b.contains(x)));
+    if (hay.length) { if (hay.length === 1) hay[0].setAttribute('data-examinar', '1'); return hay.length; }
+  }
+  return 0;
+}"""
+
+# Para el log (público): estructura de la parte de los archivos, sin valores ni números.
+_JS_FORMA_ARCHIVO = r"""e => { let c = e; for (let k = 0; k < 4 && !/examinar/i.test(c.innerText || ''); k++) c = c.parentElement || c;
+  return c.outerHTML.replace(/value="[^"]*"/g, '').replace(/\d{3,}/g, '#').replace(/\s+/g, ' ').slice(0, 1500); }"""
+
+# Fecha: usa el calendario de la página si lo reconoce (el campo no se puede escribir a mano) y devuelve cómo quedó.
+_JS_FECHA = r"""(e, [d, m, a]) => {
+  const texto = [d, m, a].map(n => String(n).padStart(2, '0')).join('/'), jq = window.jQuery, bien = () => [a, d, m].every(n => e.value.includes(String(n)));
+  e.removeAttribute('readonly'); e.value = '';
+  if (jq && jq.fn.datepicker) for (const x of [e, e.parentElement]) { if (bien()) break; try { if (jq(x).data('datepicker')) jq(x).datepicker('setDate', new Date(a, m - 1, d)); } catch (_) {} }
+  if (!bien()) e.value = texto;
+  for (const t of ['input', 'change', 'blur']) e.dispatchEvent(new Event(t, {bubbles: true}));
+  return bien();
 }"""
 
 # Marca el único control de la última celda ("Documento") de la fila: el ícono para subir la factura. Devuelve cuántos hay.
@@ -423,7 +452,7 @@ def ubicar_campos(campos):
     """{'cae': campo, 'numero': campo, …, 'archivos': {'pdf': campo, 'Cabecera': campo…}}. Falla ante cualquier duda."""
     r, archivos = {}, {}
     for clave, patron in _CAMPOS.items():
-        hay = [c for c in campos if c["clase"] != "file" and re.search(patron, c["texto"], re.I)]
+        hay = [c for c in campos if c["clase"] not in ("file", "archivo") and re.search(patron, c["texto"], re.I)]
         if clave == "numero" and len(hay) == 2:       # [punto de venta] [número]
             r["punto_venta"] = hay.pop(0)
         if len(hay) > 1:
@@ -432,7 +461,7 @@ def ubicar_campos(campos):
     faltan = [k for k in ("cae", "numero", "tipo", "fecha") if k not in r]
     if faltan:
         raise ValueError("No se encontraron en Efectores los campos: " + ", ".join(faltan) + ".")
-    files = [c for c in campos if c["clase"] == "file"]
+    files = [c for c in campos if c["clase"] in ("file", "archivo")]
     for c in files:
         nombre = next((n for n in ("Cabecera", "Detalle", "Ventas", "pdf") if re.search(n, c["texto"], re.I)), None)
         if not nombre and len(files) == 1: nombre = "pdf"
@@ -511,13 +540,47 @@ def _abrir_comprobantes(page, url, periodo, importe):
     return marco, elegir_comprobante(filas, importe)
 
 
-def _completar(marco, factura, pdf, txt):
+ESPERA_ARCHIVO = 30       # segundos que se le da a Efectores para tomar cada archivo
+
+
+def _adjuntar(marco, campo, archivo, avisos):
+    """Sube un archivo. En Efectores: botón "Examinar" → elegir archivo → lo sube en el momento y escribe el nombre en el texto gris."""
+    from playwright.sync_api import TimeoutError as PWTimeout
+    el, page = marco.locator("[data-campo='%d']" % campo["i"]), marco.page
+    if campo["clase"] == "file":
+        el.set_input_files(archivo); return
+    def falla(motivo):
+        try: print("  diag archivo:", el.evaluate(_JS_FORMA_ARCHIVO))
+        except Exception: pass
+        return ValueError(motivo + (" Avisó: " + avisos[0] if avisos else ""))
+    if el.evaluate(_JS_MARCAR_EXAMINAR) != 1:
+        raise falla("No se pudo reconocer el botón Examinar en Efectores.")
+    boton = marco.locator("[data-examinar]")
+    boton.scroll_into_view_if_needed()
+    try:
+        with page.expect_file_chooser(timeout=10_000) as elegir:      # con el mouse: el sitio puede poner el selector encima del botón al pasar por arriba
+            b = boton.bounding_box(); x, y = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+            page.mouse.move(x - 2, y); page.mouse.move(x, y, steps=3); page.wait_for_timeout(300)
+            page.mouse.click(x, y)
+        el.evaluate("e => { e.value = ''; }")       # si quedaba el nombre de un intento anterior, no confundirlo con el nuevo
+        elegir.value.set_files(archivo)
+    except PWTimeout:
+        raise falla("Efectores no abrió la ventana para elegir el archivo.")
+    for _ in range(ESPERA_ARCHIVO * 2):
+        if avisos: break
+        if el.input_value().strip(): return
+        page.wait_for_timeout(500)
+    raise falla("Efectores no tomó el archivo %s." % archivo["name"])
+
+
+def _completar(marco, factura, pdf, txt, avisos):
     from datetime import date
     campos = marco.evaluate(_JS_CAMPOS)
     print("  diag campos:", [(c["clase"], c["max"], re.sub(r"\d{3,}", "#", c["texto"])) for c in campos][:40])
+    print("  diag tipos:", [c["opciones"][:15] for c in campos if c["clase"] == "select"][:3])
     u = ubicar_campos(campos)
     faltan = [n for n in u["archivos"] if n != "pdf" and n not in txt]
-    el = lambda c: marco.locator("input, select").nth(c["i"])
+    el = lambda c: marco.locator("[data-campo='%d']" % c["i"])
     pto, nro = "%05d" % factura["punto_venta"], "%08d" % factura["numero"]
     fecha = date.fromisoformat(factura["fecha"])
 
@@ -537,12 +600,17 @@ def _completar(marco, factura, pdf, txt):
         escribir(u["punto_venta"], str(factura["punto_venta"]).zfill(4) if largo == 4 else pto); escribir(u["numero"], nro)
     else:
         escribir(u["numero"], f"{pto}-{nro}" if not u["numero"]["max"] or u["numero"]["max"] >= 14 else pto + nro)
-    escribir(u["fecha"], fecha.isoformat() if u["fecha"]["clase"] == "date" else fecha.strftime("%d/%m/%Y"))
-    el(u["archivos"]["pdf"]).set_input_files({"name": factura.get("pdf_nombre") or "%s_%03d_%s_%s.pdf" % (factura["cuit"], factura["tipo"], pto, nro),
-                                              "mimeType": "application/pdf", "buffer": pdf})
+    if u["fecha"]["clase"] == "date": escribir(u["fecha"], fecha.isoformat())
+    elif not el(u["fecha"]).evaluate(_JS_FECHA, [fecha.day, fecha.month, fecha.year]):
+        raise ValueError("Efectores no aceptó la fecha de emisión.")
+    marco.page.wait_for_timeout(500)
+    if el(u["cae"]).input_value() != factura["cae"] or not el(u["numero"]).input_value().endswith(nro) or el(u["tipo"]).evaluate("e => e.selectedIndex") != opcion_tipo(u["tipo"]["opciones"], factura["tipo"]):
+        raise ValueError("Efectores borró o cambió un dato de la factura al completarlo.")
+    _adjuntar(marco, u["archivos"]["pdf"], {"name": factura.get("pdf_nombre") or "%s_%03d_%s_%s.pdf" % (factura["cuit"], factura["tipo"], pto, nro),
+                                            "mimeType": "application/pdf", "buffer": pdf}, avisos)
     for n in ("Cabecera", "Detalle", "Ventas"):        # en el orden que pide PAMI y con el nombre original
         if n in u["archivos"] and n in txt:
-            el(u["archivos"][n]).set_input_files({"name": txt[n][0], "mimeType": "text/plain", "buffer": txt[n][1]})
+            _adjuntar(marco, u["archivos"][n], {"name": txt[n][0], "mimeType": "text/plain", "buffer": txt[n][1]}, avisos)
     return faltan
 
 
@@ -570,7 +638,7 @@ def cargar_factura(usuario, contrasena, factura, pdf, txt=None, confirmar=False,
                 _describir(page)
                 raise ValueError("Efectores no abrió los campos para cargar la factura.")
         avisos.clear()
-        faltan = _completar(marco, factura, pdf, txt or {})
+        faltan = _completar(marco, factura, pdf, txt or {}, avisos)
         page.wait_for_timeout(3000)            # Efectores puede subir los archivos apenas se eligen
         try: page.wait_for_load_state("networkidle", timeout=20_000)
         except Exception: pass
