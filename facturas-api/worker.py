@@ -141,7 +141,8 @@ def traer_de_arca(p, m, cerrar):
     cuit = cuit_de(m)
     if not cuit: cerrar("error", "CUIT del médico inválido o vacío."); return
     if not m.get("clave_afip"): cerrar("error", "El médico no tiene Clave AFIP."); return
-    facturas, otros, nota_credito = arca_core.traer_facturas_pami(cuit, m["clave_afip"], p["periodo"])
+    desde, hasta = arca_core.ventana(p["periodo"])      # avisa si el período no terminó, sin gastar un ingreso a ARCA
+    facturas, ajenas, nota_credito = arca_core.traer_facturas_pami(cuit, m["clave_afip"], p["periodo"])
     if any(f["emisor"] != cuit for f in facturas):
         raise ValueError("ARCA abrió los comprobantes de otro CUIT. Revisalo a mano.")
     for f in facturas:
@@ -153,10 +154,14 @@ def traer_de_arca(p, m, cerrar):
                                 "txt": {k: {"nombre": n, "b64": base64.b64encode(d).decode()} for k, (n, d) in f["txt"].items()}, "traida": iso(ahora())})
         r.raise_for_status()
     if not facturas:
-        vistos = ", ".join(nombre_periodo(x) if "-" in x else x for x in otros)
-        cerrar("sin_facturas", "No hay facturas a PAMI de ese período en ARCA." + (f" Hay de: {vistos}." if vistos else ""))
+        cerrar("sin_facturas", f"No hay facturas a PAMI emitidas entre el {desde:%d/%m/%Y} y el {hasta:%d/%m/%Y}."
+                               + (f" Comprobantes a otros clientes: {ajenas}." if ajenas else ""))
     else:
         avisos = ["Ojo: también hay una nota de crédito a PAMI en ese período."] if nota_credito else []
+        for f in facturas:
+            if f["periodo_pdf"] != p["periodo"]:
+                dice = "dice período facturado " + nombre_periodo(f["periodo_pdf"]) if f["periodo_pdf"] else "no indica un único mes facturado"
+                avisos.append("Ojo: la factura %08d %s. Revisala antes de cargarla." % (f["numero"], dice))
         faltan = sorted({c for f in facturas for c in arca_core.TXT if c not in f["txt"]})
         if faltan: avisos.append("ARCA no entregó los archivos " + ", ".join(faltan) + " (.txt).")
         cerrar("ok", " ".join(avisos) or None)
@@ -212,7 +217,7 @@ def cargar_en_efectores(p, m, cerrar):
 
 
 def procesar_arca_efectores():
-    """Pedidos de la pantalla "Facturas ARCA → Efectores". Devuelve cuántos tomó."""
+    """Pedidos de facturas de la pantalla Facturación. Devuelve cuántos tomó."""
     lote = arca_efectores_pendientes()
     if not lote or os.environ.get("HAY_NAVEGADOR", "true") != "true":
         return 0

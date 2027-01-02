@@ -2,8 +2,8 @@
 "Mis Comprobantes" solo lista los comprobantes (no da el PDF); "Comprobantes en línea" permite reimprimir el original.
 Las credenciales se usan solo en memoria; los archivos temporales se borran al terminar.
 El log de Actions puede ser público: solo se imprimen rutas, títulos y textos de botones, nunca CUIT, claves ni nombres."""
-import os, re, shutil, smtplib, subprocess, tempfile, zipfile
-from datetime import date, datetime, timedelta
+import calendar, os, re, shutil, smtplib, subprocess, tempfile, zipfile
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -167,7 +167,7 @@ def _buscar(rcel, desde, hasta, paso):
 
 
 def _consultar_y_descargar(rcel, outdir: Path, paso):
-    filas, con_fecha = _buscar(rcel, date.today() - timedelta(days=DIAS), date.today(), paso)
+    filas, con_fecha = _buscar(rcel, hoy() - timedelta(days=DIAS), hoy(), paso)
     if not con_fecha:
         _describir(rcel)
         raise ValueError("No hay facturas emitidas en Comprobantes en línea en los últimos %d días." % DIAS)
@@ -253,15 +253,26 @@ def _nombre_original(descargado, f, txt):
 MAX_FACTURAS = 25     # facturas que se abren por médico y período
 
 
-def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
-    """Baja las facturas emitidas desde el día 1 del período hasta 60 días después de terminado y deja las hechas a PAMI.
-    Devuelve (las del período, los otros períodos facturados a PAMI que se vieron, si el período tiene notas de crédito)."""
-    import factura_pdf
+def hoy():
+    """Fecha de Argentina: GitHub usa UTC y después de las 21 ya está en el día siguiente."""
+    return datetime.now(timezone(timedelta(hours=-3))).date()
+
+
+def ventana(periodo, al=None):
+    """Fechas de emisión en las que se busca la factura de un período: del último día del mes al 10 del mes siguiente, o hasta hoy."""
     anio, mes = map(int, periodo.split("-"))
-    desde = date(anio, mes, 1)
-    if desde > date.today():
-        return [], [], False
-    hasta = min(date.today(), desde + timedelta(days=91))
+    desde = date(anio, mes, calendar.monthrange(anio, mes)[1])
+    al = al or hoy()
+    if desde > al:
+        raise ValueError("Ese período todavía no terminó: la factura se busca desde el %s." % desde.strftime("%d/%m/%Y"))
+    return desde, min(al, desde + timedelta(days=10))
+
+
+def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
+    """Baja las facturas hechas a PAMI que corresponden al período (ver ventana). Devuelve (facturas, cuántos comprobantes
+    a otros clientes se vieron, si hay notas de crédito a PAMI). Cada factura trae en "periodo_pdf" el que dice impreso."""
+    import factura_pdf
+    desde, hasta = ventana(periodo)
     menu = rcel.url
     filas, idx = _buscar(rcel, desde, hasta, paso)
     # sin las filas que contienen otra tabla (diseño de la página): repetirían a las de adentro
@@ -270,11 +281,12 @@ def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
     def de_otro(i):
         cuits = re.findall(r"\b\d{11}\b", filas.nth(i).inner_text().replace("-", ""))
         return bool(cuits) and factura_pdf.CUIT_PAMI not in cuits
+    vistos = len(idx)
     idx = [i for i in idx if not de_otro(i)]
     print("  comprobantes a revisar:", len(idx))
     if len(idx) > MAX_FACTURAS:
         raise ValueError("Hay más de %d facturas en esas fechas: buscala directamente en ARCA." % MAX_FACTURAS)
-    del_periodo, otros, nota_credito = [], set(), False
+    del_periodo, ajenas, nota_credito = [], vistos - len(idx), False
     paso[0] = "pdf"; print("  paso:", paso[0])
     for n, i in enumerate(idx):
         carpeta = outdir / str(n); carpeta.mkdir()
@@ -286,10 +298,9 @@ def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
         if datos[:4] != b"%PDF":
             raise ValueError("El archivo que entregó ARCA no es un PDF.")
         f = factura_pdf.leer(datos)
+        print("  comprobante: a PAMI =", f["es_pami"], "| tipo", f["tipo"], "| período impreso =", f["periodo"])
         if not f["es_pami"]:
-            continue
-        if f["periodo"] != periodo:
-            otros.add(f["periodo"] or "sin período")
+            ajenas += 1
         elif f["tipo"] in factura_pdf.NOTAS_CREDITO:
             nota_credito = True
         elif f["tipo"] in factura_pdf.TIPOS:
@@ -300,8 +311,8 @@ def _facturas_a_pami(rcel, periodo, outdir: Path, paso):
             nombre = _nombre_original(archivo.name, f, txt)
             print("  nombres (números tapados):", [re.sub(r"\d", "9", x) for x in [nombre, *(n for n, _ in txt.values())]],
                   "" if nombre == archivo.name else "| el PDF vino sin nombre")
-            del_periodo.append({**f, "txt": txt, "pdf": datos, "pdf_nombre": nombre})
-    return del_periodo, sorted(otros), nota_credito
+            del_periodo.append({**f, "periodo": periodo, "periodo_pdf": f["periodo"], "txt": txt, "pdf": datos, "pdf_nombre": nombre})
+    return del_periodo, ajenas, nota_credito
 
 
 def _bajar_pdf(page, contenedor, outdir: Path):
