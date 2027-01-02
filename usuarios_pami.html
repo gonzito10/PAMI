@@ -501,9 +501,50 @@ function setSyncState(state, label) {
 async function loadData() {
   const { data: rows, error } = await db.from('medicos').select('*').order('nombre');
   if (error) throw error;
-  data = rows || [];
+  data = rows || []; medicosLeidos = Date.now();
   await cargarCola();
   render();
+}
+
+// ─── DATOS SIEMPRE AL DÍA ─────────────────────────────────────────────────
+// La lista se lee al abrir la página: otra pestaña o el celular, abiertos desde antes, se quedaban con la contraseña anterior.
+// Se vuelve a leer cuando otra pestaña cambia una contraseña y al volver a la página. Además, al ingresar y al editar se lee
+// ese médico en el momento.
+let medicosLeidos = 0;
+async function refrescarMedicos() {
+  if (!medicosLeidos) return;              // todavía no se ingresó
+  medicosLeidos = Date.now();
+  const { data: rows, error } = await db.from('medicos').select('*').order('nombre');
+  if (error || !rows || JSON.stringify(rows) === JSON.stringify(data)) return;
+  ponerMedicos(rows);
+  await cargarCola(); render();
+}
+function ponerMedicos(rows) {
+  data = rows;
+  const porId = new Map(data.map(x => [String(x.id), x]));
+  arcaSel = arcaSel.map(r => porId.get(String(r.id)) || r);
+  render();
+  const abierto = document.getElementById('detailModal');
+  if (abierto.classList.contains('active') && porId.has(abierto.dataset.id)) abrirDetalleMedico(abierto.dataset.id);
+}
+window.addEventListener('storage', e => { if (e.key === 'pami_claves_cambiadas') refrescarMedicos(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - medicosLeidos > 5000) refrescarMedicos(); });
+
+async function medicoAlDia(id) {
+  const tarde = new Promise((_, mal) => setTimeout(() => mal(new Error('sin respuesta')), 8000));
+  const { data: r, error } = await Promise.race([db.from('medicos').select('*').eq('id', id).single(), tarde]);
+  if (error) throw error;
+  if (JSON.stringify(r) !== JSON.stringify(data.find(x => String(x.id) === String(id)))) ponerMedicos(data.map(x => String(x.id) === String(id) ? r : x));
+  return r;
+}
+// La pestaña se abre vacía en el mismo toque (después de esperar, el navegador la bloquearía) y recién con los datos va al sitio
+async function ingresarCon(id, armar, manual) {
+  const w = manual ? null : window.open('', '_blank');
+  let url = '';
+  try { url = armar(await medicoAlDia(id)); }
+  catch(e) { showToast('err', '❌', 'No se pudo leer la contraseña actual. Revisá la conexión y probá de nuevo.'); }
+  if (!url) { if (w) w.close(); return; }
+  if (w) { w.opener = null; w.location.replace(url); } else window.open(url, '_blank', 'noopener');
 }
 
 // Último pedido de factura por médico (tabla facturas_cola). Si la tabla no existe todavía, se ignora.
@@ -747,43 +788,43 @@ function abrirAcceso(titulo, id, datos, url, boton) {
 
 // ─── LOGIN EFECTORES ─────────────────────────────────────────────────────────
 function loginEfectores(id) {
-  const r = data.find(x => String(x.id) === String(id));
-  if (!r || !r.usuario || !r.contrasena) { alert('Faltan usuario o contraseña.'); return; }
-  if (ingresoManual('efectoresAutologin')) {
-    abrirAcceso('🔐 Ingresar a Efectores', id, [['Usuario', 'usuario', r.usuario.trim()], ['Contraseña', 'contrasena', r.contrasena]],
-      'https://efectores.pami.org.ar/pami_efectores/login.php', 'Abrir Efectores');
-    return;
-  }
-  // Con el script de Tampermonkey (herramientas/arca-autologin.user.js) los datos van en el fragmento (#), que no
-  // se envía al servidor. Sin el script se usa "?", que es lo que lee la extensión vieja de Chrome.
-  const sep = document.documentElement.dataset.efectoresAutologin === '1' ? '#' : '?';
-  const url = 'https://efectores.pami.org.ar/pami_efectores/login.php'
-    + sep + '_u=' + encodeURIComponent(r.usuario.trim())
-    + '&_p=' + encodeURIComponent(r.contrasena);
-  window.open(url, '_blank');
+  const manual = ingresoManual('efectoresAutologin');
+  return ingresarCon(id, r => {
+    if (!(r.usuario||'').trim() || !r.contrasena) { showToast('warn','⚠️','Faltan el usuario o la contraseña de Efectores.'); return ''; }
+    const base = 'https://efectores.pami.org.ar/pami_efectores/login.php';
+    if (manual) {
+      abrirAcceso('🔐 Ingresar a Efectores', id, [['Usuario', 'usuario', r.usuario.trim()], ['Contraseña', 'contrasena', r.contrasena]], base, 'Abrir Efectores');
+      return '';
+    }
+    // Con el script de Tampermonkey (herramientas/arca-autologin.user.js) los datos van en el fragmento (#), que no
+    // se envía al servidor. Sin el script se usa "?", que es lo que lee la extensión vieja de Chrome.
+    const sep = document.documentElement.dataset.efectoresAutologin === '1' ? '#' : '?';
+    return base + sep + '_u=' + encodeURIComponent(r.usuario.trim()) + '&_p=' + encodeURIComponent(r.contrasena);
+  }, manual);
 }
 
 // Abre el login de ARCA con el CUIT y la clave AFIP del médico.
 // Con el script de Tampermonkey instalado (herramientas/arca-autologin.user.js) ingresa solo; los datos van en el
 // fragmento (#), que el navegador no envía a ningún servidor. Sin el script, se copia la clave al portapapeles.
 function ingresarArca(id) {
-  const r = data.find(x => String(x.id) === String(id));
-  const cuit = r ? cuitDe(r) : '', clave = r ? (r.clave_afip||'').trim() : '';
-  if (!cuit || !clave) { showToast('warn','⚠️','Faltan el CUIT o la Clave AFIP del médico.'); return; }
-  const base = 'https://auth.afip.gob.ar/contribuyente_/login.xhtml';
-  if (ingresoManual('arcaAutologin')) {
-    abrirAcceso('🏛️ Ingresar a ARCA', id, [['CUIT', 'cuit', cuit], ['Clave AFIP', 'clave_afip', clave]], base, 'Abrir ARCA');
-    return;
-  }
-  if (document.documentElement.dataset.arcaAutologin === '1') {
-    window.open(base + '#_u=' + cuit + '&_p=' + encodeURIComponent(clave), '_blank', 'noopener');
-    showToast('ok','🏛️','Ingresando a ARCA…');
-  } else {
-    window.open(base, '_blank', 'noopener');
+  const manual = ingresoManual('arcaAutologin');
+  return ingresarCon(id, r => {
+    const cuit = cuitDe(r), clave = (r.clave_afip||'').trim();
+    if (!cuit || !clave) { showToast('warn','⚠️','Faltan el CUIT o la Clave AFIP del médico.'); return ''; }
+    const base = 'https://auth.afip.gob.ar/contribuyente_/login.xhtml';
+    if (manual) {
+      abrirAcceso('🏛️ Ingresar a ARCA', id, [['CUIT', 'cuit', cuit], ['Clave AFIP', 'clave_afip', clave]], base, 'Abrir ARCA');
+      return '';
+    }
+    if (document.documentElement.dataset.arcaAutologin === '1') {
+      showToast('ok','🏛️','Ingresando a ARCA…');
+      return base + '#_u=' + cuit + '&_p=' + encodeURIComponent(clave);
+    }
     (navigator.clipboard ? navigator.clipboard.writeText(clave) : Promise.reject()).then(
       () => showToast('ok','📋','CUIT ' + cuit + ' · la Clave AFIP quedó copiada: pegala en ARCA'),
       () => showToast('warn','⚠️','CUIT ' + cuit + ' · copiá la Clave AFIP a mano (Editar)'));
-  }
+    return base;
+  }, manual);
 }
 
 // ─── EDIT / ADD ──────────────────────────────────────────────────────────────
@@ -1424,9 +1465,11 @@ async function confirmarFactura(id) {
   catch(e) { fin(false, e.message); }
 }
 
-function openEdit(id) {
+let editandoAntes = {};      // datos al abrir Editar: se guarda solo lo que cambió, sin pisar lo que se cambió en otro dispositivo
+async function openEdit(id) {
+  let r;
+  try { r = await medicoAlDia(id); } catch(e) { showToast('err', '❌', 'No se pudieron leer los datos del médico. Revisá la conexión y probá de nuevo.'); return; }
   editingId = id;
-  const r = data.find(x => String(x.id) === String(id));
   document.getElementById('modalTitle').textContent = 'Editar registro';
   document.getElementById('modalIcon').textContent  = '✏️';
   document.getElementById('f_name').value    = r.nombre || '';
@@ -1437,6 +1480,7 @@ function openEdit(id) {
   document.getElementById('f_comp').value    = (r.comp||'').trim();
   document.getElementById('f_mail').value    = r.mail || '';
   document.getElementById('f_telefono').value = r.telefono || '';
+  editandoAntes = { ...leerFormulario(), cuit: r.cuit || '' };
   openModal('editModal');
 }
 
@@ -1449,28 +1493,29 @@ function openAdd() {
   setTimeout(() => document.getElementById('f_name').focus(), 150);
 }
 
+const leerFormulario = () => ({
+  nombre:     document.getElementById('f_name').value.trim(),
+  usuario:    document.getElementById('f_usuario').value.trim(),
+  contrasena: document.getElementById('f_pass').value,
+  clave_afip: document.getElementById('f_afip').value,
+  cuit:       document.getElementById('f_cuit').value.replace(/\D/g,'') || cuitDeUsuario(document.getElementById('f_usuario').value),
+  comp:       document.getElementById('f_comp').value.trim(),
+  mail:       document.getElementById('f_mail').value.trim(),
+  telefono:   document.getElementById('f_telefono').value.trim(),
+});
 async function saveRecord() {
-  const name = document.getElementById('f_name').value.trim();
-  if (!name) { showToast('warn','⚠️','El nombre no puede estar vacío'); return; }
-
-  const record = {
-    nombre:     name,
-    usuario:    document.getElementById('f_usuario').value.trim(),
-    contrasena: document.getElementById('f_pass').value,
-    clave_afip: document.getElementById('f_afip').value,
-    cuit:       document.getElementById('f_cuit').value.replace(/\D/g,'') || cuitDeUsuario(document.getElementById('f_usuario').value),
-    comp:       document.getElementById('f_comp').value.trim(),
-    mail:       document.getElementById('f_mail').value.trim(),
-    telefono:   document.getElementById('f_telefono').value.trim(),
-  };
+  const record = leerFormulario();
+  if (!record.nombre) { showToast('warn','⚠️','El nombre no puede estar vacío'); return; }
 
   try {
     if (editingId) {
-      const { error } = await db.from('medicos').update(record).eq('id', editingId);
-      if (error) throw error;
-      const antes = data.find(x => String(x.id) === String(editingId)) || {};
-      if ((antes.contrasena || '') !== record.contrasena || (antes.usuario || '').trim() !== record.usuario) anotarClaveCambiada('efectores', editingId);
-      if ((antes.clave_afip || '') !== record.clave_afip) anotarClaveCambiada('arca', editingId);
+      const cambios = Object.fromEntries(Object.entries(record).filter(([k, v]) => v !== editandoAntes[k]));
+      if (Object.keys(cambios).length) {
+        const { error } = await db.from('medicos').update(cambios).eq('id', editingId);
+        if (error) throw error;
+      }
+      if ('contrasena' in cambios || 'usuario' in cambios) anotarClaveCambiada('efectores', editingId);
+      if ('clave_afip' in cambios) anotarClaveCambiada('arca', editingId);
       showToast('ok','✔','Registro actualizado');
     } else {
       const { error } = await db.from('medicos').insert([record]);
@@ -1505,6 +1550,7 @@ function abrirDetalleMedico(id) {
   const grid = document.getElementById('detailGrid');
   grid.innerHTML = campos.map(c => filaDato(r.id, c.label, c.campo, c.valor, c.mono)).join('');
 
+  document.getElementById('detailModal').dataset.id = r.id;
   openModal('detailModal');
 }
 
