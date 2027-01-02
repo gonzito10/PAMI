@@ -217,7 +217,7 @@ def cargar_en_efectores(p, m, cerrar):
 
 
 def procesar_arca_efectores():
-    """Pedidos de la pantalla "Facturas ARCA → Efectores". Devuelve cuántos tomó."""
+    """Pedidos de facturas de la pantalla Facturación. Devuelve cuántos tomó."""
     lote = arca_efectores_pendientes()
     if not lote or os.environ.get("HAY_NAVEGADOR", "true") != "true":
         return 0
