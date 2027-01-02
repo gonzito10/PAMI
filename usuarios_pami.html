@@ -963,7 +963,7 @@ function pdfImportes() {
 
 // ─── FACTURACIÓN ──────────────────────────────────────────────────────────
 // Arriba, el importe a facturar de cada médico (con PDF de todos). Después, sus facturas de ARCA:
-// Paso 1: traer de ARCA las facturas hechas a PAMI por el período (quedan guardadas con su PDF).
+// Paso 1: descargar desde ARCA los archivos elegidos de las facturas hechas a PAMI por el período (quedan guardados todos).
 // Paso 2: las tildadas se completan en Efectores > Facturación > Presentar Factura, SIN confirmar, y se guarda la imagen.
 // Paso 3: el usuario mira la imagen y confirma: recién ahí se presenta.
 let arcaSel = [];              // médicos elegidos al abrir el recuadro
@@ -975,13 +975,15 @@ let arcaHubo = false;          // hubo pedidos en marcha: al terminar se actuali
 let arcaTildadas = new Set();
 let arcaTurno = 0;             // cambia al abrir, cerrar o cambiar de período: descarta respuestas viejas
 let arcaConfirmando = false;
+let arcaPorBajar = { claves: [], medicos: new Set() };      // médicos pedidos a ARCA: al llegar su factura se bajan los archivos elegidos
+let arcaBajada = Promise.resolve();                         // las descargas van en fila, nunca dos a la vez
 let timerArca = null;
 const TIPOS_ARCA = { 1: 'Factura A', 4: 'Recibo A', 6: 'Factura B', 9: 'Recibo B', 11: 'Factura C', 15: 'Recibo C', 51: 'Factura M' };
 const nroArca = (f) => `${String(f.punto_venta).padStart(5, '0')}-${String(f.numero).padStart(8, '0')}`;
 
 const nombreArca = (f) => `${medicoDe(f) ? cuitDe(medicoDe(f)) : ''}_${String(f.tipo).padStart(3, '0')}_${nroArca(f).replace('-', '_')}.pdf`;
 
-function cerrarArca() { arcaTurno++; clearTimeout(timerArca); closeModal('arcaModal'); }
+function cerrarArca() { arcaTurno++; clearTimeout(timerArca); arcaPorBajar.medicos.clear(); closeModal('arcaModal'); }
 function abrirArca(id) {
   arcaSel = data.filter(r => id ? String(r.id) === String(id) : seleccion.has(String(r.id)))
     .sort((a, b) => (a.nombre||'').trim().localeCompare((b.nombre||'').trim(), 'es'));
@@ -992,7 +994,7 @@ function abrirArca(id) {
 }
 async function refrescarArca() {
   const turno = ++arcaTurno;
-  clearTimeout(timerArca); arcaTildadas.clear(); arcaConfirmando = false;
+  clearTimeout(timerArca); arcaTildadas.clear(); arcaPorBajar.medicos.clear(); arcaConfirmando = false;
   document.getElementById('arcaBody').innerHTML = '<div class="fac-progreso"><div class="spinner"></div><div>Buscando lo guardado…</div></div>';
   await leerArca(turno);
 }
@@ -1030,6 +1032,7 @@ async function leerArca(turno) {
   });
   arcaTildadas = new Set([...arcaTildadas].filter(id => fac.some(f => f.id === id && sePuedeCargar(f))));
   if (!arcaConfirmando) pintarArca();
+  bajarLlegados();
   if (arcaEsperando()) { arcaHubo = true; timerArca = setTimeout(() => leerArca(turno), 8000); }
   else if (arcaHubo) { arcaHubo = false; await cargarCola(); render(); }
 }
@@ -1095,8 +1098,8 @@ function pintarArca() {
                             : cons.length ? '<button class="btn btn-ghost" onclick="consultarImportes(true)">🔄 Volver a consultar</button>' : ''}
         <button class="btn btn-success" ${conImporte ? '' : 'disabled'} onclick="pdfImportes()">📄 Descargar importe${varios ? 's' : ''} (PDF)</button></div>
       <div><small>Factura de ARCA</small>
-        ${nuevas.length ? `<button class="btn btn-primary" onclick="traerArca(false)">⬇ Traer de ARCA${varios ? ` (${nuevas.length})` : ''}</button>`
-                        : traer.length ? '<button class="btn btn-ghost" onclick="traerArca(true)">🔄 Volver a buscar en ARCA</button>' : ''}
+        <button class="btn btn-primary" onclick="elegirArchivosArca()">⬇ Descargar archivos desde ARCA</button>
+        ${traer.length && !nuevas.length ? '<button class="btn btn-ghost" onclick="traerArca()">🔄 Volver a buscar en ARCA</button>' : ''}
         <button class="btn btn-success" onclick="confirmarCargaArca()">⬆ Cargar en Efectores${n ? ` (${n})` : ''}</button></div>
     </div>`;
   document.querySelector('#arcaBody .bulk-list').scrollTop = scroll;
@@ -1114,18 +1117,52 @@ async function encolarArca(filas, tabla = 'arca_efectores_cola') {
   if (turno === arcaTurno) await leerArca(turno);
   await cargarCola(); render();
 }
-function traerArca(todos) {
-  const periodo = document.getElementById('arcaPeriodo').value;
-  const filas = arcaSel.filter(r => sePuedeTraer(r) && (todos || !facturasDe(r).length))
-    .map(r => ({ medico_id: String(r.id), periodo, accion: 'traer', factura_id: null, estado: 'pendiente' }));
-  return filas.length ? encolarArca(filas) : undefined;
+const pedirArca = (medicos) => encolarArca(medicos.map(r => ({ medico_id: String(r.id), periodo: document.getElementById('arcaPeriodo').value, accion: 'traer', factura_id: null, estado: 'pendiente' })));
+function traerArca() {
+  const medicos = arcaSel.filter(sePuedeTraer);
+  return medicos.length ? pedirArca(medicos) : undefined;
+}
+// Recuadro para elegir qué archivos bajar. De ARCA se guardan siempre los cuatro: Efectores los necesita.
+const ARCHIVOS_ARCA = { Factura: 'Factura (PDF)', Detalle: 'Detalle', Ventas: 'Ventas', Cabecera: 'Cabecera' };
+function elegirArchivosArca() {
+  const buscar = arcaSel.filter(r => !facturasDe(r).length && (sePuedeTraer(r) || enCurso(arcaTraer[String(r.id)]))).length, hay = arcaFacturas.length;
+  if (!buscar && !hay) { showToast('warn', '⚠️', arcaSel.length === 1 ? 'No se puede buscar en ARCA: ' + estadoTraer(arcaSel[0])[1] : 'No se puede buscar en ARCA: mirá el motivo debajo de cada médico'); return; }
+  arcaConfirmando = true;
+  document.getElementById('arcaBody').innerHTML = `
+    <div class="confirm-text" style="margin-bottom:12px">Elegí qué archivos descargar de ${nombrePeriodo(document.getElementById('arcaPeriodo').value)}:</div>
+    <div class="lote-opc" id="arcaArchivos" style="display:grid" onchange="document.getElementById('arcaBajarBtn').disabled=!this.querySelector(':checked')">
+      ${Object.entries(ARCHIVOS_ARCA).map(([k, t]) => `<label style="padding:5px 0;font-size:15px"><input type="checkbox" class="chk" value="${k}" checked> ${t}</label>`).join('')}
+    </div>
+    <div class="confirm-text" style="margin-bottom:16px;font-size:13px">${[hay && `${hay === 1 ? 'Hay 1 factura ya guardada: se baja' : `Hay ${hay} facturas ya guardadas: se bajan`} enseguida.`,
+      buscar && `${arcaSel.length === 1 ? 'Primero se busca la factura' : `Se busca la factura de ${buscar} médico${buscar > 1 ? 's' : ''}`} en ARCA (1 a 2 minutos${arcaSel.length > 1 ? ' cada una' : ''}). Dejá abierto Facturación y los archivos se bajan solos al llegar.`].filter(Boolean).join(' ')}</div>
+    <div class="modal-footer" style="margin-top:0">
+      <button class="btn btn-ghost" onclick="arcaConfirmando=false;pintarArca()">Volver</button>
+      <button class="btn btn-success" id="arcaBajarBtn" onclick="descargarElegidos()">⬇ Descargar</button>
+    </div>`;
+}
+function descargarElegidos() {
+  const claves = [...document.querySelectorAll('#arcaArchivos :checked')].map(x => x.value);
+  if (!claves.length) return;
+  const sin = arcaSel.filter(r => !facturasDe(r).length), pedir = sin.filter(sePuedeTraer);
+  arcaTurno++; clearTimeout(timerArca);        // descarta una lectura en marcha, que todavía no vería estos pedidos
+  arcaPorBajar = { claves, medicos: new Set(sin.filter(r => sePuedeTraer(r) || enCurso(arcaTraer[String(r.id)])).map(r => String(r.id))) };
+  bajarArchivos([...arcaFacturas], claves);
+  arcaConfirmando = false;
+  return pedir.length ? pedirArca(pedir) : leerArca(arcaTurno);
+}
+// Tras cada lectura: los médicos cuya búsqueda terminó bajan sus archivos; si falló, el motivo queda en su renglón
+function bajarLlegados() {
+  const listos = [...arcaPorBajar.medicos].filter(id => !enCurso(arcaTraer[id]));
+  listos.forEach(id => arcaPorBajar.medicos.delete(id));
+  const fs = arcaFacturas.filter(f => listos.includes(f.medico_id));
+  if (fs.length) bajarArchivos(fs, arcaPorBajar.claves);
 }
 // Sin ninguna tildada: si hay una sola para cargar se toma esa; si no, se dice qué falta (el botón nunca queda mudo)
 function faltaParaCargarArca() {
   const libres = arcaFacturas.filter(sePuedeCargar);
   if (libres.length === 1) { arcaTildadas.add(libres[0].id); return ''; }
   if (libres.length) return 'Tildá las facturas que querés cargar';
-  if (!arcaFacturas.length) return 'Todavía no hay facturas de este período. Primero tocá "Traer de ARCA".';
+  if (!arcaFacturas.length) return 'Todavía no hay facturas de este período. Primero tocá "Descargar archivos desde ARCA".';
   return arcaFacturas.length === 1 ? estadoCarga(arcaFacturas[0])[1] || 'Esta factura no se puede cargar' : 'Ninguna de estas facturas se puede cargar: mirá el motivo debajo de cada una';
 }
 function confirmarCargaArca() {
@@ -1176,27 +1213,33 @@ function presentarArca(id) {
   if (f && sePuedeConfirmar(f)) return encolarArca([{ medico_id: f.medico_id, periodo: document.getElementById('arcaPeriodo').value, accion: 'confirmar', factura_id: f.id, estado: 'pendiente' }]);
 }
 // Los archivos de la factura, sueltos y con el nombre que les puso ARCA (Efectores rechaza los renombrados): [nombre, base64, tipo]
-const archivosArca = (f, d) => [[d.pdf_nombre || nombreArca(f), d.pdf, 'application/pdf'],
-  ...['Cabecera', 'Detalle', 'Ventas'].filter(k => (d.txt || {})[k]).map(k => [d.txt[k].nombre, d.txt[k].b64, 'text/plain'])];
+const archivosArca = (f, d, claves = Object.keys(ARCHIVOS_ARCA)) => claves.map(k => k === 'Factura' ? [d.pdf_nombre || nombreArca(f), d.pdf, 'application/pdf']
+  : (d.txt || {})[k] && [d.txt[k].nombre, d.txt[k].b64, 'text/plain']).filter(Boolean);
 const urlArchivo = ([, b64, type]) => URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type }));
 
 async function descargarArca(id, boton) {
-  const f = arcaFacturas.find(x => x.id === id);
   boton.disabled = true;       // un segundo toque los bajaría repetidos, con "(1)" en el nombre
-  try {
-    const { data: d, error } = await db.from('facturas_arca').select('pdf,pdf_nombre,txt').eq('id', id).single();
-    if (error) { showToast('err', '❌', 'No se pudieron bajar los archivos: ' + error.message); return; }
-    const archivos = archivosArca(f, d);
-    for (const a of archivos) {
-      const el = document.createElement('a');
-      el.href = urlArchivo(a); el.download = a[0]; el.click();
-      setTimeout(() => URL.revokeObjectURL(el.href), 60000);
-      await new Promise(ok => setTimeout(ok, 700));      // de a uno: el navegador descarta descargas simultáneas
+  try { await bajarArchivos([arcaFacturas.find(x => x.id === id)], Object.keys(ARCHIVOS_ARCA)); } finally { boton.disabled = false; }
+}
+function bajarArchivos(facturas, claves) {
+  return arcaBajada = arcaBajada.then(async () => {
+    let bajados = 0, mal = ''; const faltan = new Set();
+    for (const f of facturas) {
+      const { data: d, error } = await db.from('facturas_arca').select('pdf,pdf_nombre,txt').eq('id', f.id).single();
+      if (error) { mal = error.message; continue; }
+      for (const a of archivosArca(f, d, claves)) {
+        const el = document.createElement('a');
+        el.href = urlArchivo(a); el.download = a[0]; el.click(); bajados++;
+        setTimeout(() => URL.revokeObjectURL(el.href), 60000);
+        await new Promise(ok => setTimeout(ok, 700));      // de a uno: el navegador descarta descargas simultáneas
+      }
+      claves.filter(k => k !== 'Factura' && !(d.txt || {})[k]).forEach(k => faltan.add(k));
     }
-    const faltan = ['Cabecera', 'Detalle', 'Ventas'].filter(k => !(d.txt || {})[k]);
-    if (faltan.length) showToast('warn', '⚠️', `Se bajó el PDF, pero falta: ${faltan.join(', ')}. Tocá "Volver a buscar en ARCA".`);
-    else showToast('ok', '⬇', 'Se bajaron los 4 archivos. Si el navegador pregunta, permití varias descargas.');
-  } finally { boton.disabled = false; }
+    const cuantos = bajados === 1 ? 'Se bajó 1 archivo' : `Se bajaron ${bajados} archivos`;
+    if (mal) showToast('err', '❌', `${bajados ? cuantos + ', pero algunos fallaron' : 'No se pudieron bajar los archivos'}: ${mal}`);
+    else if (faltan.size) showToast('warn', '⚠️', `${cuantos}, pero falta: ${[...faltan].join(', ')}. Tocá "Volver a buscar en ARCA".`);
+    else if (bajados) showToast('ok', '⬇', `${cuantos}.${bajados > 1 ? ' Si el navegador pregunta, permití varias descargas.' : ''}`);
+  }).catch(e => showToast('err', '❌', 'No se pudieron bajar los archivos: ' + e.message));
 }
 
 // ─── PADRONES EN LOTE ─────────────────────────────────────────────────────
