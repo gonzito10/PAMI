@@ -287,7 +287,6 @@
 
 <!-- BARRA DE ABAJO (solo celular) -->
 <nav class="nav-movil solo-movil">
-  <button onclick="navInicio()"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.4c2.2.8 3.5 2.8 3.5 5.6"/></svg>Médicos</button>
   <button onclick="openAdd()"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>Agregar</button>
   <button onclick="navSelTodos()"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8 12 3 3 5-6"/></svg>Elegir todos</button>
   <button onclick="abrirMas(event)"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>Más</button>
@@ -808,7 +807,6 @@ try { aplicarTema(localStorage.getItem('pami_tema') || 'dark'); } catch(e) { apl
 let filtroActivo = 'todos';
 const FILTROS = {
   todos:      { label: 'Todos',                     fn: r => true },
-  sincuit:    { label: 'Sin CUIT',                  fn: r => !cuitDe(r) },
   incompleto: { label: 'Datos incompletos',         fn: r => !!facturaFaltante(r) },
   sinfactura: { label: 'Sin factura este mes',      fn: r => { if (!r.factura_enviada_at) return true; const d = new Date(r.factura_enviada_at), h = new Date(); return d.getMonth() !== h.getMonth() || d.getFullYear() !== h.getFullYear(); } },
   padronviejo:{ label: 'Padrón sin actualizar este mes', fn: r => !esteMes((padronPorMedico[String(r.id)] || {}).updated_at) },
@@ -1327,11 +1325,6 @@ document.addEventListener('click', cerrarMenu);
 window.addEventListener('scroll', e => { if (!e.target.closest?.('.row-menu')) cerrarMenu(); }, true);
 
 // ─── BARRA DE ABAJO (celular) ─────────────────────────────────────────────
-function navInicio() {
-  document.getElementById('searchInput').value = '';
-  setFiltro('todos');
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-}
 function navSelTodos() {
   if (!filtered.length) return;
   selTodos(!filtered.every(r => seleccion.has(String(r.id))));
