@@ -42,6 +42,8 @@
   .pagina-usuarios .lote-prog { flex-basis: 100%; }
   .pagina-usuarios .bulk-item { flex-direction: column; gap: 2px; }
   .pagina-usuarios .bulk-item .st { text-align: left; overflow-wrap: anywhere; }
+  .pagina-usuarios .pdf-datos label { min-height: 44px; }
+  .pagina-usuarios #pdfTodos { flex-basis: 100%; }
   .fac-resumen span:last-child { overflow-wrap: anywhere; text-align: right; }
 
   .logo { gap: 10px; min-width: 0; }
