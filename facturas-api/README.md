@@ -36,7 +36,8 @@ Si el período todavía no está liquidado, lo avisa.
 - El importe queda en la tabla `importes_cola` y nunca se escribe en el log de GitHub (es público).
 
 ## Facturas de ARCA a Efectores (menú ⋯ → 🧾 Facturas ARCA → Efectores, o varios médicos → 🏛️ ARCA → Efectores)
-1. **Traer de ARCA:** el robot baja de Comprobantes en línea las facturas hechas a PAMI cuyo *Período facturado* es el elegido.
+1. **Traer de ARCA:** el robot baja de Comprobantes en línea las facturas hechas a PAMI emitidas desde el último día
+   del período hasta el 10 del mes siguiente (o hasta hoy). Si el *Período facturado* impreso es otro, las trae igual y lo avisa.
    Número, importe, CAE y receptor salen del código QR del PDF. Quedan en la tabla `facturas_arca`, con el PDF para descargar.
    También baja los .txt Cabecera, Detalle y Ventas (botón "Exp." de cada factura, columna "Exportar duplicado electrónico").
 2. **Cargar en Efectores:** el robot entra a Facturación → Presentar Factura, busca el comprobante *pendiente de carga* por ese importe
