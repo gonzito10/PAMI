@@ -47,7 +47,7 @@
   .fac-resumen span:last-child { overflow-wrap: anywhere; text-align: right; }
 
   .logo { gap: 10px; min-width: 0; }
-  .logo-icon { width: 34px; height: 34px; font-size: 17px; flex: none; }
+  .logo-icon { width: 34px; height: 34px; }
   .logo-text h1 { font-size: 16px; white-space: nowrap; }
   .sync-dot:not(.off) + span { display: none; }
   .logo-text p, .count-badge, .statusbar { display: none; }
