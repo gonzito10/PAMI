@@ -45,6 +45,9 @@ Si el período todavía no está liquidado, lo avisa.
    exacto, completa CAE, número, tipo y fecha y adjunta el PDF y los .txt. **No confirma:** guarda la imagen de la pantalla completada.
 3. **Ver y confirmar:** el usuario mira la imagen en la app y toca *Confirmar y presentar*. El robot vuelve a entrar, completa lo mismo y
    toca *Confirmar*. Después controla que Efectores la muestre como presentada. Si algo no coincide, no presenta nada.
+- **Entre cargar y confirmar puede pasar cualquier tiempo:** no queda ninguna sesión abierta, al confirmar se entra de nuevo.
+- **"Efectores rechazó la conexión de nuestro servidor":** a veces Efectores responde *Solicitud denegada* a la máquina de GitHub que tocó en esa
+  corrida, antes de pedir la contraseña. Los demás pedidos de esa corrida no insisten. La carga revisada no se pierde: se confirma más tarde.
 - **Activación (una sola vez):** Supabase → SQL Editor → ejecutar `setup_arca_efectores.sql` (quien ya lo tenía: `setup_arca_confirmar.sql`).
 - **Para pausar las presentaciones:** GitHub → Settings → Secrets and variables → Actions → **Variables** → `CARGA_EFECTORES` = `pausa`.
 

@@ -203,6 +203,8 @@ def cargar_en_efectores(p, m, cerrar):
         marcar(None); raise
     except Exception as e:
         if not confirmo[0]:
+            if confirmar and isinstance(e, efectores_core.Transitorio):      # no perder la carga ya revisada: se confirma de nuevo y listo
+                cerrar("error", str(e) + ' No se presentó: la carga que revisaste sigue guardada, volvé a tocar "Ver y confirmar".'); return
             # la pantalla donde se trabó queda a la vista en la app, sin habilitar la confirmación
             if getattr(e, "imagen", None):
                 patch("facturas_arca", {"id": "eq." + f["id"]}, {"captura": base64.b64encode(e.imagen).decode(), "preparada_at": None})
