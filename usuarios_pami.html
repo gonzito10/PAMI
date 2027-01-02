@@ -253,9 +253,6 @@
     <input type="search" id="searchInput" placeholder="Buscar por nombre, usuario, mail…" oninput="filterTable()">
   </div>
   <button class="btn btn-primary" onclick="openAdd()">＋ Agregar médico</button>
-  <button class="btn btn-ghost" onclick="document.getElementById('csv-import-input').click()">⬆ Importar CSV</button>
-  <input type="file" id="csv-import-input" accept=".csv" style="display:none" onchange="handleCsvImport(this.files[0]); this.value='';">
-  <button class="btn btn-ghost" onclick="exportCSV()">⬇ Exportar CSV</button>
   <button class="btn btn-ghost" onclick="abrirExportarPdf()">📄 Exportar PDF</button>
   <button class="btn btn-ghost" onclick="toggleAllPass()">👁 Ver/Ocultar claves</button>
   <button class="btn btn-ghost" id="btn-mail-config" onclick="openMailConfig()">✉ Configurar mail</button>
@@ -1381,8 +1378,6 @@ function abrirMas(ev) {
     ${estaInstalada() ? '' : '<button onclick="cerrarMenu();instalarApp()">📲 Instalar en el celular</button>'}
     <button onclick="cerrarMenu();toggleTheme()">${claro ? '🌙 Tema oscuro' : '☀️ Tema claro'}</button>
     <button onclick="cerrarMenu();openMailConfig()">✉ Configurar mail</button>
-    <button onclick="cerrarMenu();document.getElementById('csv-import-input').click()">⬆ Importar CSV</button>
-    <button onclick="cerrarMenu();exportCSV()">⬇ Exportar CSV</button>
     <button onclick="cerrarMenu();abrirExportarPdf()">📄 Exportar PDF</button>
     <hr>
     <button class="danger" onclick="cerrarMenu();document.getElementById('pami-logout')?.click()">⎋ Salir</button>`;
@@ -1549,20 +1544,6 @@ document.querySelectorAll('.modal-overlay').forEach(el => {
   el.addEventListener('click', e => { if (e.target === el && !MODALES_FIJOS.has(el.id)) closeModal(el.id); });
 });
 
-// ─── EXPORT CSV ──────────────────────────────────────────────────────────────
-function exportCSV() {
-  const cols = ['nombre','usuario','contrasena','clave_afip','cuit','comp','mail','telefono'];
-  const labels = ['APELLIDO Y NOMBRE','USUARIO','CONTRASEÑA','CLAVE AFIP','CUIT','COMP','MAIL','TELEFONO'];
-  const rows = [labels.join(';')];
-  data.forEach(r => rows.push(cols.map(c => `"${(r[c]||'').replace(/"/g,'""')}"`).join(';')));
-  const blob = new Blob(['\uFEFF' + rows.join('\n')], {type:'text/csv;charset=utf-8'});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `usuarios_pami_${new Date().toISOString().slice(0,10)}.csv`;
-  a.click();
-  showToast('ok','⬇','CSV exportado');
-}
-
 // ─── EXPORT PDF ──────────────────────────────────────────────────────────────
 // El usuario elige los datos. Las claves arrancan sin tildar: salen solo si se piden.
 const DATOS_PDF = [
@@ -1628,94 +1609,6 @@ function exportarPdf() {
   doc.save(`MEDICOS PAMI ${fecha}.pdf`);
   closeModal('pdfModal');
   showToast('ok', '📄', `PDF descargado con ${medicos.length} médico${medicos.length === 1 ? '' : 's'}`);
-}
-
-// ─── IMPORT CSV ──────────────────────────────────────────────────────────────
-// Mapeo flexible de encabezados (sin acentos, mayúsculas) a las columnas de la tabla.
-const CSV_HEADER_MAP = {
-  'APELLIDO Y NOMBRE': 'nombre', 'NOMBRE': 'nombre',
-  'USUARIO': 'usuario', 'USUARIO PAMI': 'usuario',
-  'CONTRASENA': 'contrasena', 'CONTRASEÑA': 'contrasena', 'CONTRASENA PAMI': 'contrasena', 'PASSWORD': 'contrasena',
-  'CLAVE AFIP': 'clave_afip', 'CLAVEAFIP': 'clave_afip',
-  'COMP': 'comp', 'COMP.': 'comp',
-  'CUIT': 'cuit',
-  'MAIL': 'mail', 'MAIL / USUARIO': 'mail', 'EMAIL': 'mail',
-  'TELEFONO': 'telefono', 'TELÉFONO': 'telefono', 'WHATSAPP': 'telefono'
-};
-
-function normalizarHeaderCsv(h) {
-  return String(h||'').trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-}
-
-// Parser de CSV con soporte de comillas y detección automática de delimitador (';' o ',')
-function parseCSV(text) {
-  text = text.replace(/^\uFEFF/, '');
-  const lines = text.split(/\r\n|\r|\n/).filter(l => l.trim() !== '');
-  if (lines.length === 0) return [];
-  const semi = (lines[0].match(/;/g) || []).length;
-  const comma = (lines[0].match(/,/g) || []).length;
-  const delim = semi >= comma ? ';' : ',';
-
-  function parseLine(line) {
-    const result = [];
-    let cur = '', inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i];
-      if (inQuotes) {
-        if (c === '"') { if (line[i+1] === '"') { cur += '"'; i++; } else inQuotes = false; }
-        else cur += c;
-      } else {
-        if (c === '"') inQuotes = true;
-        else if (c === delim) { result.push(cur); cur = ''; }
-        else cur += c;
-      }
-    }
-    result.push(cur);
-    return result;
-  }
-  return lines.map(parseLine);
-}
-
-async function handleCsvImport(file) {
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = async (e) => {
-    try {
-      const rows = parseCSV(e.target.result);
-      if (rows.length < 2) { showToast('warn', '⚠️', 'El archivo CSV no tiene datos para importar'); return; }
-
-      const headerKeys = rows[0].map(h => CSV_HEADER_MAP[normalizarHeaderCsv(h)] || null);
-      if (!headerKeys.includes('nombre')) {
-        showToast('err', '❌', 'El CSV debe tener al menos una columna de nombre (ej: "Apellido y Nombre")');
-        return;
-      }
-
-      const registros = rows.slice(1).map(r => {
-        const rec = {};
-        headerKeys.forEach((key, i) => { if (key) rec[key] = (r[i] || '').trim(); });
-        return rec;
-      }).filter(r => r.nombre);
-
-      if (registros.length === 0) { showToast('warn', '⚠️', 'No se encontraron filas válidas en el CSV'); return; }
-
-      const confirmado = confirm(
-        `Se encontraron ${registros.length} registro(s) en el CSV.\n\n` +
-        `Se agregarán como médicos NUEVOS (no reemplaza ni actualiza existentes).\n\n` +
-        `¿Confirmás la importación?`
-      );
-      if (!confirmado) return;
-
-      const { error } = await db.from('medicos').insert(registros);
-      if (error) throw error;
-
-      await loadData();
-      showToast('ok', '✔', `${registros.length} registro(s) importado(s) correctamente`);
-      setLastSaved();
-    } catch (err) {
-      showToast('err', '❌', 'Error al importar CSV: ' + err.message);
-    }
-  };
-  reader.readAsText(file, 'UTF-8');
 }
 
 // ─── MAIL CONFIG ─────────────────────────────────────────────────────────────
