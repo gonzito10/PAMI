@@ -167,14 +167,18 @@
   .bulk-item { display:flex; justify-content:space-between; gap:12px; background: var(--bg); border:1px solid var(--border); border-radius:8px; padding:9px 12px; font-size:13px; }
   .bulk-item .st { font-family: var(--mono); font-size: 12px; color: var(--text-muted); text-align:right; }
   .bulk-item .st.ok { color: var(--green); } .bulk-item .st.err { color: var(--danger); }
-  .importe-monto { font-family: var(--mono); font-size: 30px; font-weight: 600; color: var(--green); text-align: center; padding: 10px 0 22px; }
   .importe-periodo { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 11px 13px; font-size: 16px; font-family: var(--sans); }
   .btn:disabled { opacity: .45; cursor: not-allowed; }
-  /* facturas de ARCA a Efectores */
+  /* facturación */
   .arca-medico { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 13px; display: grid; gap: 8px; }
   .arca-medico .st { font-size: 12px; color: var(--text-muted); } .arca-medico .st.ok { color: var(--green); } .arca-medico .st.err { color: var(--danger); } .arca-medico .st.warn { color: var(--warn); }
   .arca-fac { display: grid; grid-template-columns: 20px 1fr auto; gap: 4px 10px; align-items: center; border-top: 1px solid var(--border); padding-top: 8px; }
   .arca-fac .st { grid-column: 2 / -1; }
+  .arca-importe { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+  .arca-pie { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .arca-pie > div { display: grid; gap: 8px; align-content: start; } .arca-pie small { color: var(--text-muted); font-size: 12px; }
+  .arca-pie .btn { justify-content: center; }
+  @media (max-width: 480px) { .arca-pie { grid-template-columns: 1fr; } .arca-pie small { margin-top: 4px; } }
   /* modal de factura */
   .fac-resumen { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin-bottom: 20px; display: grid; gap: 8px; }
   .fac-resumen div { display: flex; justify-content: space-between; gap: 16px; font-size: 13.5px; }
@@ -292,8 +296,7 @@
   <span><b id="bulkN">0</b> seleccionados</span>
   <button class="btn btn-primary" onclick="abrirLote('actualizar')">🔄 Actualizar padrones</button>
   <button class="btn btn-primary" onclick="abrirLote('enviar')">✉ Enviar padrones</button>
-  <button class="btn btn-primary" onclick="abrirImportes()">💲 Importes a facturar</button>
-  <button class="btn btn-primary" onclick="abrirArca()">🏛️ ARCA → Efectores</button>
+  <button class="btn btn-primary" onclick="abrirArca()">💲 Facturación</button>
   <button class="btn btn-success" onclick="abrirMasivo()">🧾 Enviar facturas</button>
   <button class="btn btn-ghost" onclick="selTodos(false)">Limpiar</button>
 </div>
@@ -307,35 +310,13 @@
   </div>
 </div>
 
-<!-- IMPORTE A FACTURAR A PAMI -->
-<div class="modal-overlay" id="importeModal">
-  <div class="modal" style="max-width:460px">
-    <button class="modal-close" onclick="cerrarImporte()">✕</button>
-    <div class="modal-title"><span>💲</span> Importe a facturar a PAMI</div>
-    <div id="importeBody"></div>
-  </div>
-</div>
-
-<!-- IMPORTES DE VARIOS MÉDICOS -->
-<div class="modal-overlay" id="importesModal">
-  <div class="modal" style="max-width:620px">
-    <button class="modal-close" onclick="cerrarImportes()">✕</button>
-    <div class="modal-title"><span>💲</span> Importes a facturar a PAMI</div>
-    <div class="form-group" style="margin-bottom:16px">
-      <label for="importesPeriodo">Período a facturar</label>
-      <select id="importesPeriodo" class="importe-periodo" onchange="refrescarImportes()"></select>
-    </div>
-    <div id="importesBody"></div>
-  </div>
-</div>
-
-<!-- FACTURAS DE ARCA A EFECTORES -->
+<!-- FACTURACIÓN: importe a facturar + facturas de ARCA a Efectores -->
 <div class="modal-overlay" id="arcaModal">
   <div class="modal" style="max-width:680px">
     <button class="modal-close" onclick="cerrarArca()">✕</button>
-    <div class="modal-title"><span>🏛️</span> Facturas de ARCA a Efectores</div>
+    <div class="modal-title"><span>💲</span> Facturación</div>
     <div class="form-group" style="margin-bottom:16px">
-      <label for="arcaPeriodo">Período facturado</label>
+      <label for="arcaPeriodo">Período</label>
       <select id="arcaPeriodo" class="importe-periodo" onchange="refrescarArca()"></select>
     </div>
     <div id="arcaBody"></div>
@@ -510,26 +491,51 @@ async function loadData() {
 
 // Último pedido de factura por médico (tabla facturas_cola). Si la tabla no existe todavía, se ignora.
 let colaPorMedico = {};
+
+// Último ingreso correcto de cada médico, por cualquier camino. Un aviso de contraseña incorrecta anterior ya no vale:
+// ni si después se pudo entrar, ni si se cambió esa contraseña en Editar.
+const ingresos = { efectores: {}, arca: {} };
+const CLAVE_MAL = { efectores: /contraseña de Efectores incorrect/i, arca: /ARCA (rechaz|no acept)/i };
+const momento = (c) => +new Date(c.procesado || c.creado);
+function sumarIngresos(sitio, filas) {
+  (filas || []).filter(c => /^(ok|sin_facturacion|sin_facturas)$/.test(c.estado))
+    .forEach(c => { const k = String(c.medico_id); ingresos[sitio][k] = Math.max(ingresos[sitio][k] || 0, momento(c)); });
+}
+function sumarIngresosArca(filas) {      // de la cola de Facturación: "traer" entra a ARCA; "cargar" y "confirmar", a Efectores
+  sumarIngresos('arca', (filas || []).filter(c => c.accion === 'traer'));
+  sumarIngresos('efectores', (filas || []).filter(c => c.accion !== 'traer'));
+}
+const clavesCambiadas = () => { try { return JSON.parse(localStorage.getItem('pami_claves_cambiadas')) || {}; } catch(e) { return {}; } };
+function anotarClaveCambiada(sitio, id) {
+  const c = clavesCambiadas(); c[sitio + id] = Date.now();
+  try { localStorage.setItem('pami_claves_cambiadas', JSON.stringify(c)); } catch(e) {}
+}
+const claveMal = (sitio, c) => !!c && c.estado === 'error' && CLAVE_MAL[sitio].test(c.detalle || '');
+const avisoViejo = (sitio, c) => claveMal(sitio, c) && Math.max(ingresos[sitio][String(c.medico_id)] || 0, clavesCambiadas()[sitio + c.medico_id] || 0) > momento(c);
 async function cargarCola() {
   try {
-    const { data: c, error } = await db.from('facturas_cola').select('medico_id,estado,detalle,creado').order('creado', { ascending: false }).limit(300);
+    const { data: c, error } = await db.from('facturas_cola').select('medico_id,estado,detalle,creado,procesado').order('creado', { ascending: false }).limit(300);
     if (error) throw error;
     colaPorMedico = {};
     (c || []).forEach(x => { if (!colaPorMedico[x.medico_id]) colaPorMedico[x.medico_id] = x; });
+    sumarIngresos('arca', c);
   } catch(e) { colaPorMedico = {}; }
   await cargarImportes();
   await cargarPadrones();
 }
 
 // Estado de los padrones: fecha del último padrón guardado y último pedido de actualización / mail de cada médico
-let padronPorMedico = {}, padColaPorMedico = {}, mailColaPorMedico = {};
+let padronPorMedico = {}, padColaPorMedico = {}, mailColaPorMedico = {}, arcaEnCola = false;
 async function cargarPadrones() {
   const ultimo = (filas) => { const m = {}; (filas || []).forEach(x => { const k = String(x.medico_id); if (!m[k]) m[k] = x; }); return m; };
-  const [pad, pc, mc] = await Promise.all([
+  const [pad, pc, mc, ac] = await Promise.all([
     db.from('padrones').select('medico_id,updated_at').order('updated_at', { ascending: false }),
     db.from('padron_cola').select('medico_id,estado,detalle,creado,procesado').order('creado', { ascending: false }).limit(1000),
     db.from('mails_cola').select('medico_id,estado,detalle,creado,procesado').order('creado', { ascending: false }).limit(1000),
+    db.from('arca_efectores_cola').select('medico_id,accion,estado,creado,procesado').order('creado', { ascending: false }).limit(1000),
   ]);
+  sumarIngresos('efectores', pc.data); sumarIngresosArca(ac.data);
+  arcaEnCola = (ac.data || []).some(enCurso);
   padronPorMedico = pad.error ? {} : ultimo(pad.data);
   padColaPorMedico = pc.error ? {} : ultimo(pc.data);
   mailColaPorMedico = mc.error ? {} : ultimo(mc.data);
@@ -544,7 +550,7 @@ function mailEnviadoAt(r) { const c = mailColaPorMedico[String(r.id)]; return c 
 let timerLote = null;
 function seguirLote() {
   clearTimeout(timerLote);
-  const hay = Object.values(padColaPorMedico).some(enCurso) || Object.values(mailColaPorMedico).some(enCurso) || Object.values(importePorMedico).some(enCurso);
+  const hay = Object.values(padColaPorMedico).some(enCurso) || Object.values(mailColaPorMedico).some(enCurso) || Object.values(importePorMedico).some(l => enCurso(l[0])) || arcaEnCola;
   if (hay) timerLote = setTimeout(async () => { await cargarCola(); render(); }, 20000);
   actualizarProgresoLote();
 }
@@ -867,17 +873,16 @@ function estadoFactura(r) {
   if (c && (c.estado === 'pendiente' || c.estado === 'procesando'))
     return '<span class="fac-estado">⏳ Factura en cola…</span>';
   const env = r.factura_enviada_at ? new Date(r.factura_enviada_at) : null;
-  if (c && c.estado === 'error' && (!env || new Date(c.creado) > env))
+  if (c && c.estado === 'error' && !avisoViejo('arca', c) && (!env || new Date(c.creado) > env))
     return `<span class="fac-estado" style="color:var(--danger)" title="${escHtml(c.detalle||'')}">✖ Falló el último envío</span>`;
   if (env) return `<span class="fac-estado ok">✔ Factura enviada ${env.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'})}</span>`;
   return '';
 }
 
 // ─── IMPORTE A FACTURAR A PAMI ────────────────────────────────────────────
-// El usuario elige el período; un pedido en importes_cola hace que GitHub Actions entre a Efectores >
-// Facturación y traiga el total liquidado. Por ahora solo se informa: no se emite ninguna factura.
-let importePorMedico = {};   // último pedido de cada médico
-let importeAbierto = 0;      // cambia al abrir o cerrar el recuadro: corta la espera anterior
+// Un pedido en importes_cola hace que GitHub Actions entre a Efectores > Facturación y traiga el total liquidado del período.
+// Se pide desde el recuadro Facturación. Solo se informa: no se emite ninguna factura.
+let importePorMedico = {};   // pedidos de cada médico, del más nuevo al más viejo
 const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
 const nombrePeriodo = (p) => { const [a, m] = p.split('-'); return `${MESES[m - 1]} ${a}`; };
 const pesos = (n) => Number(n).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' });
@@ -892,12 +897,13 @@ function opcionesPeriodo() {
 }
 
 async function cargarImportes() {
-  const { data: c, error } = await db.from('importes_cola').select('medico_id,periodo,estado,importe,detalle,creado').order('creado', { ascending: false }).limit(1000);
+  const { data: c, error } = await db.from('importes_cola').select('medico_id,periodo,estado,importe,detalle,creado,procesado').order('creado', { ascending: false }).limit(1000);
   importePorMedico = {};
-  if (!error) (c || []).forEach(x => { if (!importePorMedico[x.medico_id]) importePorMedico[x.medico_id] = x; });
+  if (!error) (c || []).forEach(x => (importePorMedico[x.medico_id] ||= []).push(x));
+  sumarIngresos('efectores', c);
 }
 function estadoImporte(r) {
-  const c = importePorMedico[String(r.id)];
+  const c = (importePorMedico[String(r.id)] || []).find(x => !avisoViejo('efectores', x));
   if (!c) return '';
   const per = nombrePeriodo(c.periodo);
   if (enCurso(c)) return `<span class="fac-estado">⏳ Consultando importe de ${per}…</span>`;
@@ -906,108 +912,9 @@ function estadoImporte(r) {
   return `<span class="fac-estado err" title="${escHtml(c.detalle||'')}">✖ Importe de ${per}: ${escHtml(c.detalle||'falló')}</span>`;
 }
 
-function cerrarImporte() { importeAbierto++; closeModal('importeModal'); }
-function abrirImporte(id) {
-  const r = data.find(x => String(x.id) === String(id));
-  if (!r) return;
-  const falta = faltaParaActualizar(r);
-  if (falta) { showToast('warn','⚠️','Falta cargar: ' + falta + ' (menú ⋯ → Editar)'); return; }
-  importeAbierto++;
-  document.getElementById('importeBody').innerHTML = `
-    <div class="fac-resumen"><div><span>Médico</span><b>${escHtml(r.nombre||'')}</b></div></div>
-    <div class="form-group" style="margin-bottom:18px">
-      <label for="importePeriodo">Período a facturar</label>
-      <select id="importePeriodo" class="importe-periodo">${opcionesPeriodo()}</select>
-    </div>
-    <div class="confirm-text">Se consulta en Efectores el total liquidado del período, con todos los conceptos. No se emite ninguna factura.</div>
-    <div class="modal-footer" style="margin-top:0">
-      <button class="btn btn-ghost" onclick="cerrarImporte()">Cancelar</button>
-      <button class="btn btn-success" onclick="consultarImporte('${r.id}')">💲 Consultar importe</button>
-    </div>`;
-  openModal('importeModal');
-}
-
-async function consultarImporte(id) {
-  const periodo = document.getElementById('importePeriodo').value, per = nombrePeriodo(periodo);
-  const body = document.getElementById('importeBody'), turno = importeAbierto;
-  const pie = (otro) => `<div class="modal-footer" style="margin-top:0">${otro ? `<button class="btn btn-ghost" onclick="abrirImporte('${id}')">Consultar otro período</button>` : ''}<button class="btn btn-ghost" onclick="cerrarImporte()">Cerrar</button></div>`;
-  const mostrar = (html, otro = true) => { if (turno === importeAbierto) body.innerHTML = html + pie(otro); };
-  const aviso = (icono, txt) => `<div class="fac-progreso"><div style="font-size:26px">${icono}</div><div>${escHtml(txt)}</div></div>`;
-
-  mostrar(`<div class="fac-progreso"><div class="spinner"></div><div>Consultando ${per} en Efectores. Tarda unos minutos. Podés cerrar este recuadro: el resultado queda debajo del nombre del médico.</div></div>`, false);
-  const { data: ped, error } = await db.from('importes_cola').insert({ medico_id: String(id), periodo, estado: 'pendiente' }).select('id').single();
-  if (error) {
-    mostrar(aviso('❌', /importes_cola|relation|schema cache/i.test(error.message) ? 'Falta ejecutar facturas-api/setup_importes.sql en Supabase.' : 'No se pudo pedir la consulta: ' + error.message));
-    return;
-  }
-  await cargarCola(); render();
-  while (turno === importeAbierto) {
-    await new Promise(ok => setTimeout(ok, 5000));
-    const { data: c } = await db.from('importes_cola').select('estado,importe,detalle').eq('id', ped.id).maybeSingle();
-    if (!c || enCurso(c)) continue;      // sin respuesta (corte de red) o todavía en curso
-    if (c.estado === 'ok') mostrar(`<div class="confirm-text" style="text-align:center;margin:0">Total liquidado de ${per}</div><div class="importe-monto">${pesos(c.importe)}</div>`);
-    else if (c.estado === 'sin_facturacion') mostrar(aviso('ℹ️', `El período ${per} todavía no tiene facturación en Efectores.`));
-    else mostrar(aviso('❌', c.detalle || 'No se pudo obtener el importe.'));
-    await cargarCola(); render();
-    return;
-  }
-}
-
-// ─── IMPORTES DE VARIOS MÉDICOS + PDF ─────────────────────────────────────
-// Para los médicos elegidos y un período: muestra los importes ya consultados, pone en cola los que faltan
-// y arma un PDF con todos. Se puede cerrar y volver más tarde: los importes quedan guardados.
-let importesSel = [];        // médicos elegidos al abrir el recuadro
-let importesRes = {};        // medico_id → resultado del período elegido
-let importesTurno = 0;       // cambia al abrir, cerrar o cambiar de período: descarta respuestas viejas
-let timerImportes = null;
-
-function cerrarImportes() { importesTurno++; clearTimeout(timerImportes); closeModal('importesModal'); }
-function abrirImportes() {
-  importesSel = data.filter(r => seleccion.has(String(r.id)))
-    .sort((a, b) => (a.nombre||'').trim().localeCompare((b.nombre||'').trim(), 'es'));
-  if (!importesSel.length) return;
-  document.getElementById('importesPeriodo').innerHTML = opcionesPeriodo();
-  openModal('importesModal');
-  refrescarImportes();
-}
-
-async function refrescarImportes() {
-  const turno = ++importesTurno, periodo = document.getElementById('importesPeriodo').value;
-  clearTimeout(timerImportes);
-  document.getElementById('importesBody').innerHTML = '<div class="fac-progreso"><div class="spinner"></div><div>Buscando importes guardados…</div></div>';
-  await leerImportes(turno, periodo);
-}
-
-async function leerImportes(turno, periodo) {
-  const ids = importesSel.map(r => String(r.id)), filas = [];
-  let error = null;
-  for (let i = 0; i < ids.length && !error; i += 100) {      // de a 100 médicos: no pasar el largo máximo de la dirección
-    const res = await db.from('importes_cola').select('medico_id,estado,importe,detalle,creado,procesado')
-      .eq('periodo', periodo).in('medico_id', ids.slice(i, i + 100)).order('creado', { ascending: false }).limit(1000);
-    error = res.error; filas.push(...(res.data || []));
-  }
-  if (turno !== importesTurno) return;
-  if (error) {
-    const falta = /importes_cola|relation|schema cache/i.test(error.message);
-    document.getElementById('importesBody').innerHTML = `<div class="confirm-text" style="color:var(--danger)">${escHtml(falta ? 'Falta ejecutar facturas-api/setup_importes.sql en Supabase.' : 'No se pudieron leer los importes: ' + error.message)}</div>
-      <div class="modal-footer" style="margin-top:0"><button class="btn btn-ghost" onclick="cerrarImportes()">Cerrar</button><button class="btn btn-primary" onclick="refrescarImportes()">Reintentar</button></div>`;
-    return;
-  }
-  importesRes = {};
-  filas.forEach(x => {         // vienen del más nuevo al más viejo: vale el último, salvo que haya fallado y haya un importe anterior
-    const y = importesRes[x.medico_id];
-    if (!y || (y.estado === 'error' && x.estado === 'ok')) importesRes[x.medico_id] = x;
-  });
-  pintarImportes();
-  if (Object.values(importesRes).some(enCurso)) timerImportes = setTimeout(() => leerImportes(turno, periodo), 8000);
-  else if (importesEnCurso) { importesEnCurso = false; await cargarCola(); render(); }
-}
-
-let importesEnCurso = false;   // hubo una tanda en marcha: al terminar se actualiza la lista de médicos
-const importeDe = (r) => importesRes[String(r.id)];
-// Con la contraseña rechazada no se reintenta en tanda (Efectores puede bloquear la cuenta): se corrige y se consulta desde ⋯
-const claveRechazada = (r) => { const c = importeDe(r); return !!c && c.estado === 'error' && /contraseña.*incorrect/i.test(c.detalle || ''); };
-const sePuedeConsultar = (r) => !faltaParaActualizar(r) && !enCurso(importeDe(r)) && !claveRechazada(r);
+const importeDe = (r) => arcaImportes[String(r.id)];
+// Con la contraseña rechazada no se reintenta en tanda (Efectores puede bloquear la cuenta): se corrige en Editar o se pide desde ⋯
+const sePuedeConsultar = (r) => !faltaParaActualizar(r) && !enCurso(importeDe(r)) && (arcaSel.length === 1 || !claveMal('efectores', importeDe(r)));
 function textoImporte(r) {
   const c = importeDe(r);
   if (c && enCurso(c)) return ['', c.estado === 'procesando' ? '🔄 consultando…' : '⏳ en cola'];
@@ -1017,56 +924,27 @@ function textoImporte(r) {
   if (c.estado === 'sin_facturacion') return ['', 'sin facturación todavía'];
   return ['err', c.detalle || 'falló la consulta'];
 }
-
-function pintarImportes() {
-  const cons = importesSel.filter(sePuedeConsultar);
-  const faltan = cons.filter(r => (importeDe(r) || {}).estado !== 'ok');
-  const conImporte = importesSel.filter(r => (importeDe(r) || {}).estado === 'ok').length;
-  const esperando = importesSel.filter(r => enCurso(importeDe(r))).length;
-  const lista = document.querySelector('#importesBody .bulk-list'), scroll = lista ? lista.scrollTop : 0;
-  document.getElementById('importesBody').innerHTML = `
-    <div class="bulk-list">
-      ${importesSel.map(r => { const [cl, t] = textoImporte(r); return `<div class="bulk-item"><span>${escHtml((r.nombre||'').trim())}</span><span class="st ${cl}">${escHtml(t)}</span></div>`; }).join('')}
-    </div>
-    <div class="fac-resumen">
-      <div><span>Con importe</span><b>${conImporte} de ${importesSel.length}</b></div>
-    </div>
-    ${esperando ? `<div class="confirm-text" style="margin-bottom:16px">Consultando en Efectores de a un médico: faltan ${esperando}, unos ${Math.max(2, Math.ceil(esperando / 3) + 1)} min. Podés cerrar este recuadro y volver más tarde.</div>` : ''}
-    <div class="modal-footer" style="margin-top:0;flex-wrap:wrap">
-      ${faltan.length ? `<button class="btn btn-primary" onclick="consultarImportes(false)">💲 Consultar ${faltan.length} en Efectores</button>`
-                      : cons.length ? `<button class="btn btn-ghost" onclick="consultarImportes(true)">🔄 Volver a consultar</button>` : ''}
-      <button class="btn btn-success" ${conImporte ? '' : 'disabled'} onclick="pdfImportes()">📄 Descargar PDF</button>
-    </div>`;
-  document.querySelector('#importesBody .bulk-list').scrollTop = scroll;
-}
-
-async function consultarImportes(todos) {
-  const periodo = document.getElementById('importesPeriodo').value;
-  const filas = importesSel.filter(r => sePuedeConsultar(r) && (todos || (importeDe(r) || {}).estado !== 'ok'))
+function consultarImportes(todos) {
+  const periodo = document.getElementById('arcaPeriodo').value;
+  const filas = arcaSel.filter(r => sePuedeConsultar(r) && (todos || (importeDe(r) || {}).estado !== 'ok'))
     .map(r => ({ medico_id: String(r.id), periodo, estado: 'pendiente' }));
-  if (!filas.length) return;
-  document.querySelectorAll('#importesBody .modal-footer .btn').forEach(b => b.disabled = true);   // evitar doble toque
-  const { error } = await db.from('importes_cola').insert(filas);
-  if (error) { showToast('err', '❌', 'No se pudo poner en cola: ' + error.message); pintarImportes(); return; }
-  importesEnCurso = true;
-  if (document.getElementById('importesModal').classList.contains('active')) refrescarImportes();
-  await cargarCola(); render();
+  return filas.length ? encolarArca(filas, 'importes_cola') : undefined;
 }
 
 function pdfImportes() {
   if (!window.jspdf) { showToast('err', '❌', 'No se pudo cargar el generador de PDF. Revisá la conexión y recargá la página.'); return; }
-  const periodo = document.getElementById('importesPeriodo').value, per = nombrePeriodo(periodo);
+  const periodo = document.getElementById('arcaPeriodo').value, per = nombrePeriodo(periodo);
   const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
   const estadoPdf = (r) => { const c = importeDe(r);
     return !c ? 'Sin consultar' : enCurso(c) ? 'En consulta' : c.estado === 'sin_facturacion' ? 'Sin facturación' : c.estado === 'ok' ? pesos(c.importe) : 'No se pudo consultar'; };
   doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.text('Importes a facturar a PAMI', 14, 17);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
-  doc.text(`Período: ${per}   ·   Médicos: ${importesSel.length}   ·   Generado el ${new Date().toLocaleDateString('es-AR')}`, 14, 24);
+  doc.text(`Período: ${per}   ·   Médicos: ${arcaSel.length}   ·   Generado el ${new Date().toLocaleDateString('es-AR')}`, 14, 24);
   doc.autoTable({
     theme: 'plain',      // para imprimir: sin fondos de color, solo líneas finas
     startY: 30, margin: { left: 14, right: 14, bottom: 18 }, rowPageBreak: 'avoid',
     head: [['N°', 'Médico', 'CUIT', 'Importe a facturar']],
-    body: importesSel.map((r, i) => [i + 1, (r.nombre||'').trim(), cuitDe(r), estadoPdf(r)]),
+    body: arcaSel.map((r, i) => [i + 1, (r.nombre||'').trim(), cuitDe(r), estadoPdf(r)]),
     styles: { font: 'helvetica', fontSize: 9.5, cellPadding: 2.2, textColor: 0, lineColor: 170, lineWidth: { bottom: 0.1 } },
     headStyles: { fontStyle: 'bold', lineColor: 0, lineWidth: { top: 0.3, bottom: 0.3 } },
     columnStyles: { 0: { cellWidth: 12, halign: 'right' }, 2: { cellWidth: 34 }, 3: { cellWidth: 48, halign: 'right' } },
@@ -1077,7 +955,8 @@ function pdfImportes() {
   doc.save(`IMPORTES PAMI ${periodo}.pdf`);
 }
 
-// ─── FACTURAS DE ARCA A EFECTORES ─────────────────────────────────────────
+// ─── FACTURACIÓN ──────────────────────────────────────────────────────────
+// Arriba, el importe a facturar de cada médico (con PDF de todos). Después, sus facturas de ARCA:
 // Paso 1: traer de ARCA las facturas hechas a PAMI por el período (quedan guardadas con su PDF).
 // Paso 2: las tildadas se completan en Efectores > Facturación > Presentar Factura, SIN confirmar, y se guarda la imagen.
 // Paso 3: el usuario mira la imagen y confirma: recién ahí se presenta.
@@ -1085,7 +964,8 @@ let arcaSel = [];              // médicos elegidos al abrir el recuadro
 let arcaFacturas = [];         // facturas del período elegido
 let arcaTraer = {};            // medico_id → último pedido "traer"
 let arcaCargar = {};           // factura_id → último pedido "cargar" o "confirmar"
-let arcaLiquidado = {};        // medico_id → importe liquidado ya consultado en Efectores
+let arcaImportes = {};         // medico_id → consulta del importe a facturar del período
+let arcaHubo = false;          // hubo pedidos en marcha: al terminar se actualiza la lista de médicos
 let arcaTildadas = new Set();
 let arcaTurno = 0;             // cambia al abrir, cerrar o cambiar de período: descarta respuestas viejas
 let arcaConfirmando = false;
@@ -1107,7 +987,7 @@ function abrirArca(id) {
 async function refrescarArca() {
   const turno = ++arcaTurno;
   clearTimeout(timerArca); arcaTildadas.clear(); arcaConfirmando = false;
-  document.getElementById('arcaBody').innerHTML = '<div class="fac-progreso"><div class="spinner"></div><div>Buscando facturas guardadas…</div></div>';
+  document.getElementById('arcaBody').innerHTML = '<div class="fac-progreso"><div class="spinner"></div><div>Buscando lo guardado…</div></div>';
   await leerArca(turno);
 }
 
@@ -1119,31 +999,40 @@ async function leerArca(turno) {
     const de = (t, campos) => db.from(t).select(campos).eq('periodo', periodo).in('medico_id', ids.slice(i, i + 100));
     const [a, b, c] = await Promise.all([
       de('facturas_arca', 'id,medico_id,tipo,punto_venta,numero,fecha,importe,efectores_estado,cargada_at,preparada_at').order('fecha'),
-      de('arca_efectores_cola', 'medico_id,accion,factura_id,estado,detalle,creado').order('creado', { ascending: false }).limit(1000),
-      de('importes_cola', 'medico_id,estado,importe').eq('estado', 'ok').order('creado', { ascending: false }).limit(1000),
+      de('arca_efectores_cola', 'medico_id,accion,factura_id,estado,detalle,creado,procesado').order('creado', { ascending: false }).limit(1000),
+      de('importes_cola', 'medico_id,estado,importe,detalle,creado,procesado').order('creado', { ascending: false }).limit(1000),
     ]);
-    error = a.error || b.error;
+    error = a.error || b.error || c.error;
     fac.push(...(a.data || [])); cola.push(...(b.data || [])); imp.push(...(c.data || []));
   }
   if (turno !== arcaTurno) return;
   if (error) {
-    const falta = /facturas_arca|arca_efectores_cola|relation|schema cache/i.test(error.message), viejo = /preparada_at/.test(error.message);
-    document.getElementById('arcaBody').innerHTML = `<div class="confirm-text" style="color:var(--danger)">${escHtml(falta ? `Falta ejecutar facturas-api/${viejo ? 'setup_arca_confirmar' : 'setup_arca_efectores'}.sql en Supabase.` : 'No se pudieron leer las facturas: ' + error.message)}</div>
+    const falta = /facturas_arca|arca_efectores_cola|importes_cola|relation|schema cache/i.test(error.message), viejo = /preparada_at/.test(error.message);
+    document.getElementById('arcaBody').innerHTML = `<div class="confirm-text" style="color:var(--danger)">${escHtml(falta ? `Falta ejecutar facturas-api/${viejo ? 'setup_arca_confirmar' : /importes_cola/.test(error.message) ? 'setup_importes' : 'setup_arca_efectores'}.sql en Supabase.` : 'No se pudo leer la facturación: ' + error.message)}</div>
       <div class="modal-footer" style="margin-top:0"><button class="btn btn-ghost" onclick="cerrarArca()">Cerrar</button><button class="btn btn-primary" onclick="refrescarArca()">Reintentar</button></div>`;
     return;
   }
-  arcaFacturas = fac; arcaTraer = {}; arcaCargar = {}; arcaLiquidado = {};
-  cola.forEach(x => { const [m, k] = x.accion === 'traer' ? [arcaTraer, x.medico_id] : [arcaCargar, x.factura_id]; if (!m[k]) m[k] = x; });
-  imp.forEach(x => { if (!(x.medico_id in arcaLiquidado)) arcaLiquidado[x.medico_id] = Number(x.importe); });
+  sumarIngresosArca(cola); sumarIngresos('efectores', imp);
+  arcaFacturas = fac; arcaTraer = {}; arcaCargar = {}; arcaImportes = {};
+  cola.forEach(x => {
+    const traer = x.accion === 'traer', [m, k] = traer ? [arcaTraer, x.medico_id] : [arcaCargar, x.factura_id];
+    if (!m[k] && !avisoViejo(traer ? 'arca' : 'efectores', x)) m[k] = x;
+  });
+  imp.forEach(x => {         // del más nuevo al más viejo: vale el último, salvo que haya fallado y haya un importe anterior
+    const y = arcaImportes[x.medico_id];
+    if (!avisoViejo('efectores', x) && (!y || (y.estado === 'error' && x.estado === 'ok'))) arcaImportes[x.medico_id] = x;
+  });
   arcaTildadas = new Set([...arcaTildadas].filter(id => fac.some(f => f.id === id && sePuedeCargar(f))));
   if (!arcaConfirmando) pintarArca();
-  if ([...Object.values(arcaTraer), ...Object.values(arcaCargar)].some(enCurso)) timerArca = setTimeout(() => leerArca(turno), 8000);
+  if (arcaEsperando()) { arcaHubo = true; timerArca = setTimeout(() => leerArca(turno), 8000); }
+  else if (arcaHubo) { arcaHubo = false; await cargarCola(); render(); }
 }
 
+const arcaEsperando = () => [...Object.values(arcaTraer), ...Object.values(arcaCargar), ...Object.values(arcaImportes)].filter(enCurso).length;
 const facturasDe = (r) => arcaFacturas.filter(f => f.medico_id === String(r.id));
 const faltaParaArca = (r) => [!cuitDe(r) && 'CUIT', !(r.clave_afip||'').trim() && 'Clave AFIP'].filter(Boolean).join(', ');
 // Con la clave rechazada no se reintenta en tanda (ARCA bloquea la clave fiscal): se corrige y se pide desde ⋯
-const arcaRechazada = (r) => { const c = arcaTraer[String(r.id)]; return !!c && c.estado === 'error' && /rechaz|no acept/i.test(c.detalle || ''); };
+const arcaRechazada = (r) => claveMal('arca', arcaTraer[String(r.id)]);
 const sePuedeTraer = (r) => !faltaParaArca(r) && !enCurso(arcaTraer[String(r.id)]) && (arcaSel.length === 1 || !arcaRechazada(r));
 const medicoDe = (f) => arcaSel.find(r => String(r.id) === f.medico_id);
 const sePuedeCargar = (f) => f.efectores_estado !== 'cargada' && !enCurso(arcaCargar[f.id]) && !!medicoDe(f) && !faltaParaActualizar(medicoDe(f));
@@ -1166,20 +1055,25 @@ function estadoCarga(f) {
   if (c && c.estado === 'error') return ['err', c.detalle || 'falló la carga'];
   if (c && c.estado === 'ok') return [/Faltaron/.test(c.detalle || '') ? 'warn' : 'ok', c.detalle || ''];
   if (r && faltaParaActualizar(r)) return ['err', 'para cargarla falta ' + faltaParaActualizar(r)];
-  const liq = arcaLiquidado[f.medico_id];
-  if (liq === undefined) return ['', ''];
+  const imp = importeDe(r);
+  if (!imp || imp.estado !== 'ok') return ['', ''];
+  const liq = Number(imp.importe);
   const total = facturasDe(r).reduce((t, x) => t + Number(x.importe), 0);
-  return Math.abs(total - liq) < 0.005 ? ['ok', 'Coincide con lo liquidado en Efectores'] : ['warn', `Lo liquidado en Efectores es ${pesos(liq)}`];
+  return Math.abs(total - liq) < 0.005 ? ['ok', 'Coincide con el importe a facturar'] : ['warn', 'No coincide con el importe a facturar'];
 }
 
 function pintarArca() {
   const lista = document.querySelector('#arcaBody .bulk-list'), scroll = lista ? lista.scrollTop : 0;
   const traer = arcaSel.filter(sePuedeTraer), nuevas = traer.filter(r => !facturasDe(r).length);
-  const n = arcaTildadas.size, espera = [...Object.values(arcaTraer), ...Object.values(arcaCargar)].filter(enCurso).length;
+  const n = arcaTildadas.size, espera = arcaEsperando();
+  const cons = arcaSel.filter(sePuedeConsultar), sinImporte = cons.filter(r => (importeDe(r) || {}).estado !== 'ok');
+  const conImporte = arcaSel.filter(r => (importeDe(r) || {}).estado === 'ok').length, varios = arcaSel.length > 1;
   const aviso = ([cl, t]) => t ? `<span class="st ${cl}">${escHtml(t)}</span>` : '';
   document.getElementById('arcaBody').innerHTML = `
     <div class="bulk-list" style="max-height:360px">
-      ${arcaSel.map(r => `<div class="arca-medico"><div><b>${escHtml((r.nombre||'').trim())}</b> ${aviso(estadoTraer(r))}</div>
+      ${arcaSel.map(r => `<div class="arca-medico"><b>${escHtml((r.nombre||'').trim())}</b>
+        <div class="arca-importe"><span>Importe a facturar:</span>${aviso(textoImporte(r))}</div>
+        ${estadoTraer(r)[1] ? `<div class="arca-importe"><span>Factura de ARCA:</span>${aviso(estadoTraer(r))}</div>` : ''}
         ${facturasDe(r).map(f => `<div class="arca-fac">
           <input type="checkbox" class="chk" aria-label="Elegir factura ${nroArca(f)}" ${arcaTildadas.has(f.id) ? 'checked' : ''} ${sePuedeCargar(f) ? '' : 'disabled'} onchange="tildarArca('${f.id}', this.checked)">
           <span>${TIPOS_ARCA[f.tipo] || 'Comprobante ' + f.tipo} ${nroArca(f)} · ${f.fecha.split('-').reverse().join('/')} · <b>${pesos(f.importe)}</b></span>
@@ -1189,24 +1083,30 @@ function pintarArca() {
             : falloCarga(f) ? `<button class="btn btn-ghost" style="grid-column:2/-1;justify-self:start;padding:5px 10px;font-size:12px" onclick="verCargaArca('${f.id}')">🖼 Ver la pantalla de Efectores</button>` : ''}</div>`).join('')}</div>`).join('')}
     </div>
     ${espera ? `<div class="confirm-text" style="margin-bottom:16px">Hay ${espera} en curso. Se hacen de a uno, 1 a 2 minutos cada uno. Podés cerrar este recuadro y volver más tarde.</div>` : ''}
-    <div class="modal-footer" style="margin-top:0;flex-wrap:wrap">
-      ${nuevas.length ? `<button class="btn btn-primary" onclick="traerArca(false)">⬇ Traer de ARCA${arcaSel.length > 1 ? ` (${nuevas.length})` : ''}</button>`
-                      : traer.length ? '<button class="btn btn-ghost" onclick="traerArca(true)">🔄 Volver a buscar en ARCA</button>' : ''}
-      <button class="btn btn-success" onclick="confirmarCargaArca()">⬆ Cargar en Efectores${n ? ` (${n})` : ''}</button>
+    <div class="arca-pie">
+      <div><small>Importe a facturar${varios ? ` · ${conImporte} de ${arcaSel.length} consultados` : ''}</small>
+        ${sinImporte.length ? `<button class="btn btn-primary" onclick="consultarImportes(false)">💲 Consultar importe${varios ? ` (${sinImporte.length})` : ''}</button>`
+                            : cons.length ? '<button class="btn btn-ghost" onclick="consultarImportes(true)">🔄 Volver a consultar</button>' : ''}
+        <button class="btn btn-success" ${conImporte ? '' : 'disabled'} onclick="pdfImportes()">📄 Descargar importe${varios ? 's' : ''} (PDF)</button></div>
+      <div><small>Factura de ARCA</small>
+        ${nuevas.length ? `<button class="btn btn-primary" onclick="traerArca(false)">⬇ Traer de ARCA${varios ? ` (${nuevas.length})` : ''}</button>`
+                        : traer.length ? '<button class="btn btn-ghost" onclick="traerArca(true)">🔄 Volver a buscar en ARCA</button>' : ''}
+        <button class="btn btn-success" onclick="confirmarCargaArca()">⬆ Cargar en Efectores${n ? ` (${n})` : ''}</button></div>
     </div>`;
   document.querySelector('#arcaBody .bulk-list').scrollTop = scroll;
 }
 function tildarArca(id, si) { si ? arcaTildadas.add(id) : arcaTildadas.delete(id); pintarArca(); }
 
-async function encolarArca(filas) {
+async function encolarArca(filas, tabla = 'arca_efectores_cola') {
   document.querySelectorAll('#arcaBody .btn').forEach(b => b.disabled = true);      // evitar doble toque
   const turno = arcaTurno;
-  const { error } = await db.from('arca_efectores_cola').insert(filas);
+  const { error } = await db.from(tabla).insert(filas);
   arcaConfirmando = false;
   if (error) showToast('err', '❌', error.code === '23505' ? 'Alguna de esas facturas ya se está cargando.' : 'No se pudo poner en cola: ' + error.message);
-  else arcaTildadas.clear();
+  else if (tabla === 'arca_efectores_cola') arcaTildadas.clear();
   clearTimeout(timerArca);
   if (turno === arcaTurno) await leerArca(turno);
+  await cargarCola(); render();
 }
 function traerArca(todos) {
   const periodo = document.getElementById('arcaPeriodo').value;
@@ -1301,7 +1201,7 @@ function estadoPadron(r) {
   const k = String(r.id), pc = padColaPorMedico[k], mc = mailColaPorMedico[k], pad = padronPorMedico[k];
   const partes = [];
   if (enCurso(pc)) partes.push(`<span class="fac-estado">${pc.estado === 'procesando' ? '🔄 Actualizando padrón…' : '⏳ Padrón en cola…'}</span>`);
-  else if (pc && pc.estado === 'error' && (!pad || new Date(pc.creado) > new Date(pad.updated_at)))
+  else if (pc && pc.estado === 'error' && !avisoViejo('efectores', pc) && (!pad || new Date(pc.creado) > new Date(pad.updated_at)))
     partes.push(`<span class="fac-estado err" title="${escHtml(pc.detalle||'')}">✖ Padrón: ${escHtml(pc.detalle||'falló')}</span>`);
   else if (pad) partes.push(`<span class="fac-estado ok">✔ Padrón ${fechaCorta(pad.updated_at)}</span>`);
   if (enCurso(mc)) partes.push(`<span class="fac-estado">✉ Mail del padrón en cola…</span>`);
@@ -1403,8 +1303,7 @@ function abrirMenu(ev, id) {
   m.innerHTML = `
     <div class="titulo solo-movil">${escHtml(medico ? medico.nombre : '')}</div>
     <button class="solo-movil" onclick="cerrarMenu();abrirDetalleMedico('${id}')">📇 Ver datos y claves</button>
-    <button onclick="cerrarMenu();abrirImporte('${id}')">💲 Importe a facturar</button>
-    <button onclick="cerrarMenu();abrirArca('${id}')">🧾 Facturas ARCA → Efectores</button>
+    <button onclick="cerrarMenu();abrirArca('${id}')">💲 Facturación</button>
     <button onclick="cerrarMenu();loginEfectores('${id}')">🔐 Ingresar a Efectores</button>
     <button onclick="cerrarMenu();ingresarArca('${id}')">🏛️ Ingresar a ARCA</button>
     <button onclick="cerrarMenu();openEdit('${id}')">✏️ Editar</button>
@@ -1530,6 +1429,9 @@ async function saveRecord() {
     if (editingId) {
       const { error } = await db.from('medicos').update(record).eq('id', editingId);
       if (error) throw error;
+      const antes = data.find(x => String(x.id) === String(editingId)) || {};
+      if ((antes.contrasena || '') !== record.contrasena || (antes.usuario || '').trim() !== record.usuario) anotarClaveCambiada('efectores', editingId);
+      if ((antes.clave_afip || '') !== record.clave_afip) anotarClaveCambiada('arca', editingId);
       showToast('ok','✔','Registro actualizado');
     } else {
       const { error } = await db.from('medicos').insert([record]);
@@ -1594,7 +1496,7 @@ function openModal(id) { document.getElementById(id).classList.add('active'); }
 function closeModal(id) { document.getElementById(id).classList.remove('active'); }
 // Los recuadros donde se cargan o confirman datos quedan fijos: solo se cierran
 // con Guardar/Cancelar (o la ✕), nunca por clickear afuera ni con Escape.
-const MODALES_FIJOS = new Set(['editModal', 'confirmModal', 'mailConfigModal', 'facturaModal', 'importeModal', 'importesModal', 'arcaModal']);
+const MODALES_FIJOS = new Set(['editModal', 'confirmModal', 'mailConfigModal', 'facturaModal', 'arcaModal']);
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeModal('detailModal');
   if (e.key === 'Enter' && document.getElementById('editModal').classList.contains('active')) saveRecord();

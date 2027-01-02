@@ -26,16 +26,16 @@ más reciente de los últimos 120 días y baja el PDF original ("Imprimir"). Est
 - Los pedidos 🧾 que lleven más de 1 hora pendientes se marcan como vencidos (no se mandan de golpe).
 - Si ARCA rechaza la clave, el pedido termina con error y no reintenta (ARCA bloquea la clave fiscal tras varios intentos).
 
-## Importe a facturar a PAMI (menú ⋯ → 💲 Importe a facturar)
+## Facturación: importe a facturar a PAMI (menú ⋯ → 💲 Facturación, o varios médicos → 💲 Facturación)
 El usuario elige el período; el robot entra a Efectores → Facturación con el usuario del médico, busca con todos los conceptos y
 lee el total liquidado de ese período en la tabla "Evolución de la liquidación". Solo informa el monto: no emite ninguna factura.
 Si el período todavía no está liquidado, lo avisa.
 - **Activación (una sola vez):** Supabase → SQL Editor → pegar y ejecutar `facturas-api/setup_importes.sql`.
-- **Varios médicos:** tildarlos en la lista → 💲 Importes a facturar → elegir el período → *Consultar*. Se consultan de a uno.
-  *Descargar PDF* arma la lista de los médicos elegidos con el importe de cada uno. Los importes quedan guardados por período.
+- **Varios médicos:** tildarlos en la lista → 💲 Facturación → elegir el período → *Consultar importe*. Se consultan de a uno.
+  *Descargar importes (PDF)* arma la lista de los médicos elegidos con el importe de cada uno. Los importes quedan guardados por período.
 - El importe queda en la tabla `importes_cola` y nunca se escribe en el log de GitHub (es público).
 
-## Facturas de ARCA a Efectores (menú ⋯ → 🧾 Facturas ARCA → Efectores, o varios médicos → 🏛️ ARCA → Efectores)
+## Facturación: facturas de ARCA a Efectores (en el mismo recuadro 💲 Facturación)
 1. **Traer de ARCA:** el robot baja de Comprobantes en línea las facturas hechas a PAMI emitidas desde el último día
    del período hasta el 10 del mes siguiente (o hasta hoy). Si el *Período facturado* impreso es otro, las trae igual y lo avisa.
    Número, importe, CAE y receptor salen del código QR del PDF. Quedan en la tabla `facturas_arca`, con el PDF para descargar.
@@ -48,6 +48,8 @@ Si el período todavía no está liquidado, lo avisa.
 - **Para pausar las presentaciones:** GitHub → Settings → Secrets and variables → Actions → **Variables** → `CARGA_EFECTORES` = `pausa`.
 
 ## Notas
+- El aviso de contraseña incorrecta se borra solo cuando el sistema vuelve a entrar bien con ese médico (por cualquier pedido) o cuando
+  se cambia esa contraseña en *Editar*. Los ingresos hechos a mano en Efectores o ARCA no se pueden detectar.
 - Demora típica: 3 a 5 minutos desde que se toca el botón.
 - GitHub desactiva los workflows programados si el repo está 60 días sin actividad: hay que reactivarlos en Actions.
 - Los logs del workflow son públicos si el repo es público: el script no imprime claves, CUITs ni mails.
